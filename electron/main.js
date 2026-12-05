@@ -38,7 +38,7 @@ function createGmWindow() {
   gmWin = new BrowserWindow({
     width: 1400,
     height: 900,
-    title: 'Tabletop Map — GM',
+    title: 'Tablelight — GM',
     backgroundColor: '#15171c',
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
@@ -59,7 +59,7 @@ function openPlayerWindow(displayId) {
   }
   playerWin = new BrowserWindow({
     ...display.bounds,
-    title: 'Tabletop Map — Players',
+    title: 'Tablelight — Players',
     backgroundColor: '#000000',
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },

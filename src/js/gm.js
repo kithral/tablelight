@@ -971,7 +971,7 @@ async function routeFiles(files, { at, effect } = {}) {
   if (json) {
     let data;
     try { data = JSON.parse(await json.text()); } catch { return alert('That .json file could not be read.'); }
-    if (data.format === 'tabletop-map-scene') return importFile(json);
+    if (data.format === 'tablelight-scene' || data.format === 'tabletop-map-scene') return importFile(json);
     if (data.walls || data.background || data.img) return importFoundry(files).catch((err) => alert('Foundry import failed: ' + err.message));
     if (data.resolution && data.image) return loadMap(json);
     return alert('Unrecognised .json file.');

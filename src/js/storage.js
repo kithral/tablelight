@@ -80,7 +80,7 @@ const unb64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0)).buffer
 
 export function exportScene(scene, assets, fogBytes) {
   const data = {
-    format: 'tabletop-map-scene',
+    format: 'tablelight-scene',
     version: 1,
     scene,
     assets: Object.fromEntries(
@@ -98,7 +98,7 @@ export function exportScene(scene, assets, fogBytes) {
 
 export async function importSceneFile(file) {
   const data = JSON.parse(await file.text());
-  if (data.format !== 'tabletop-map-scene') throw new Error('Not a Tabletop Map scene file');
+  if (!['tablelight-scene', 'tabletop-map-scene'].includes(data.format)) throw new Error('Not a Tablelight scene file');
   const assets = new Map(Object.entries(data.assets).map(([id, a]) => [id, { mime: a.mime, bytes: unb64(a.data) }]));
   return { scene: data.scene, assets, fogBytes: data.fog ? unb64(data.fog) : null };
 }

@@ -1,4 +1,4 @@
-# Tabletop Map
+# Tablelight
 
 A battle-map display for in-person D&D / Pathfinder games on Linux.
 The GM runs the control view on their laptop; the players see a clean map on a

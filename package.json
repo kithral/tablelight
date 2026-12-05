@@ -1,6 +1,6 @@
 {
-  "name": "tabletop-map",
-  "productName": "Tabletop Map",
+  "name": "tablelight",
+  "productName": "Tablelight",
   "version": "0.1.0",
   "description": "Battle map display for tabletop RPGs: GM view on one screen, player view on another.",
   "main": "electron/main.js",
