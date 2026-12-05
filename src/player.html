@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'">
+  <title>Tabletop Map — Players</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="player">
+  <canvas id="board"></canvas>
+  <div id="waiting" class="player-msg">Waiting for the GM…<br><small>Double-click or press F to toggle fullscreen</small></div>
+  <canvas id="cover" hidden></canvas>
+  <div id="blackout" hidden></div>
+  <script type="module" src="js/player.js"></script>
+</body>
+</html>

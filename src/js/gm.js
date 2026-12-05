@@ -1,0 +1,1510 @@
+// GM screen: full control of the scene; pushes a filtered view to the player display.
+import {
+  Camera, Fog, render, fitCanvas, emptyScene, defaultGrid, defaultAtmosphere, uid,
+  defaultCover, snapToken, cellCenter, tokenRadius, decodeMedia, mediaSize, disposeMedia, sceneAnimates,
+  hitEffect, doorAt, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
+} from './board.js';
+import { sightPolygons, distToSegment } from './vision.js';
+import { createTransport } from './transport.js';
+import { REVEAL_ANIMS } from './cover.js';
+import { parseUvtt, parseFoundryScene, isUvttName } from './importers.js';
+import * as store from './storage.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('board');
+const ctx = canvas.getContext('2d');
+const stage = $('stage');
+const net = createTransport('gm');
+
+/* ---------- State ---------- */
+
+let scene = emptyScene();
+let assets = new Map(); // id -> { mime, bytes }
+const images = new Map(); // id -> ImageBitmap | HTMLImageElement | HTMLVideoElement
+const fog = new Fog();
+const camera = new Camera();
+let viewSize = { w: 1, h: 1 };
+let playerSize = { w: 1920, h: 1080 };
+let playerConnected = false;
+let blackout = false;
+let coverShown = false;
+let sentAssets = new Set();
+let fogHistory = [];
+let tool = 'select';
+let sel = new Set(); // selected token / effect ids
+let selectedWall = null;
+let chain = null; // wall being drawn: last point
+let pings = [];
+let measureLine = null;
+let preview = null; // overlay rect while dragging a box tool
+let mouseMap = null; // last pointer position in map coords
+let dirty = true;
+
+const prefs = JSON.parse(localStorage.getItem('tabletop-prefs') || '{}');
+const pref = (k, d) => (k in prefs ? prefs[k] : d);
+const setPref = (k, v) => { prefs[k] = v; localStorage.setItem('tabletop-prefs', JSON.stringify(prefs)); };
+
+const redraw = () => { dirty = true; };
+const findToken = (id) => scene.tokens.find((t) => t.id === id);
+const findEffect = (id) => scene.effects.find((e) => e.id === id);
+const selTokens = () => scene.tokens.filter((t) => sel.has(t.id));
+const selEffects = () => scene.effects.filter((e) => sel.has(e.id));
+
+/* ---------- Sync to player ---------- */
+
+const visibleTokens = () => scene.tokens.filter((t) => !t.hidden);
+const visibleEffects = () => scene.effects.filter((e) => !e.hidden);
+
+function playerAssetIds() {
+  const ids = new Set();
+  if (scene.map) ids.add(scene.map.assetId);
+  if (scene.cover.assetId) ids.add(scene.cover.assetId);
+  for (const o of [...visibleTokens(), ...visibleEffects()]) if (o.assetId) ids.add(o.assetId);
+  return ids;
+}
+
+function assetPayload(ids) {
+  const out = {};
+  for (const id of ids) {
+    if (!assets.has(id)) continue;
+    out[id] = assets.get(id);
+    sentAssets.add(id);
+  }
+  return out;
+}
+
+function playerScene() {
+  return { ...structuredClone(scene), tokens: visibleTokens(), effects: visibleEffects(), cover: coverPayload() };
+}
+
+async function sendFull() {
+  if (!playerConnected) return;
+  sentAssets = new Set();
+  net.send({
+    t: 'full',
+    scene: playerScene(),
+    assets: assetPayload(playerAssetIds()),
+    fog: scene.map ? await fog.toBytes() : null,
+    blackout,
+    coverShown,
+  });
+}
+
+function sendObjects() {
+  if (!playerConnected) return;
+  const missing = [...playerAssetIds()].filter((id) => !sentAssets.has(id));
+  if (missing.length) net.send({ t: 'assets', assets: assetPayload(missing) });
+  net.send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+}
+
+const send = (msg) => playerConnected && net.send(msg);
+const sendPatch = (patch) => send({ t: 'patch', patch: structuredClone(patch) });
+const sendView = () => send({ t: 'view', view: scene.view });
+
+net.on((msg) => {
+  switch (msg.t) {
+    case 'hello':
+      setConnected(true);
+      sendFull();
+      break;
+    case 'size':
+      playerSize = { w: msg.w, h: msg.h };
+      if (!playerConnected) sendFull();
+      setConnected(true);
+      redraw();
+      break;
+    case 'bye':
+    case 'player-closed':
+      setConnected(false);
+      break;
+  }
+});
+
+function setConnected(on) {
+  playerConnected = on;
+  const el = $('playerStatus');
+  el.textContent = on ? `Player display: connected (${Math.round(playerSize.w)}×${Math.round(playerSize.h)})` : 'Player display: not connected';
+  el.className = 'status ' + (on ? 'on' : 'off');
+}
+
+/* ---------- Persistence ---------- */
+
+let saveTimer = null;
+function changed() {
+  redraw();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 800);
+}
+async function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  await store.saveScene(scene, assets, scene.map ? await fog.toBytes() : null);
+  refreshSceneList();
+}
+
+function normalizeScene(s) {
+  const base = emptyScene();
+  return {
+    ...base, ...s,
+    grid: { ...defaultGrid(), ...s.grid },
+    atmosphere: { ...defaultAtmosphere(), ...s.atmosphere },
+    vision: { ...base.vision, ...s.vision },
+    cover: { ...defaultCover(), ...s.cover },
+    effects: s.effects || [],
+    walls: s.walls || [],
+    view: { ...base.view, ...s.view },
+  };
+}
+
+async function loadInto({ scene: s, assets: a, fogBytes }) {
+  scene = normalizeScene(s);
+  assets = a;
+  for (const m of images.values()) disposeMedia(m);
+  images.clear();
+  await Promise.all([...a].map(async ([id, asset]) => {
+    try { images.set(id, await decodeMedia(asset)); } catch (err) { console.warn('asset', id, err); }
+  }));
+  fogHistory = [];
+  sel = new Set();
+  selectedWall = null;
+  chain = null;
+  if (scene.map) {
+    if (fogBytes) await fog.loadBytes(fogBytes, scene.map.w, scene.map.h);
+    else fog.reset(scene.map.w, scene.map.h, true);
+  }
+  fitGmCamera();
+  syncUi();
+  setPref('lastScene', scene.id);
+  await sendFull();
+  redraw();
+}
+
+async function switchScene(id) {
+  if (saveTimer) await saveNow();
+  const data = await store.loadScene(id);
+  if (data) await loadInto(data);
+  refreshSceneList();
+}
+
+async function newScene() {
+  if (saveTimer) await saveNow();
+  await loadInto({ scene: emptyScene(), assets: new Map(), fogBytes: null });
+  await saveNow();
+}
+
+async function refreshSceneList() {
+  const list = await store.listScenes();
+  const ul = $('sceneList');
+  ul.replaceChildren(...list.map((s) => {
+    const li = document.createElement('li');
+    li.className = s.id === scene.id ? 'active' : '';
+    li.innerHTML = `<span class="name"></span><span class="meta"></span><button class="x" title="Delete scene">✕</button>`;
+    li.querySelector('.name').textContent = s.name;
+    li.querySelector('.meta').textContent = new Date(s.updated).toLocaleDateString();
+    li.onclick = () => s.id !== scene.id && switchScene(s.id);
+    li.querySelector('.x').onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Delete scene “${s.name}”?`)) return;
+      await store.deleteScene(s.id);
+      if (s.id === scene.id) {
+        const rest = await store.listScenes();
+        if (rest.length) await switchScene(rest[0].id);
+        else await newScene();
+      }
+      refreshSceneList();
+    };
+    return li;
+  }));
+}
+
+/* ---------- Assets & maps ---------- */
+
+async function addAssetData(asset) {
+  const media = await decodeMedia(asset);
+  const id = uid();
+  assets.set(id, asset);
+  images.set(id, media);
+  return { id, media, size: mediaSize(media) };
+}
+
+const fileAsset = async (file) => ({ mime: file.type || guessMime(file.name), bytes: await file.arrayBuffer() });
+const addAsset = async (file) => addAssetData(await fileAsset(file));
+
+function guessMime(name) {
+  const ext = name.split('.').pop().toLowerCase();
+  return { webm: 'video/webm', mp4: 'video/mp4', m4v: 'video/mp4', webp: 'image/webp', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif' }[ext] || 'image/png';
+}
+
+async function setMapAsset(asset, name) {
+  const { id, size } = await addAssetData(asset);
+  if (scene.map) {
+    const old = scene.map.assetId;
+    assets.delete(old);
+    disposeMedia(images.get(old));
+    images.delete(old);
+  }
+  scene.map = { assetId: id, w: size.w, h: size.h };
+  if (scene.name === 'Untitled scene' && name) scene.name = name;
+  fog.reset(size.w, size.h, true);
+  fogHistory = [];
+  fitGmCamera();
+  fitPlayerView(false);
+}
+
+async function loadMap(file) {
+  try {
+    if (isUvttName(file.name)) return await importUvtt(file);
+    await setMapAsset(await fileAsset(file), file.name.replace(/\.[^.]+$/, ''));
+    syncUi();
+    await sendFull();
+    changed();
+  } catch (err) {
+    alert('Could not load map: ' + err.message);
+  }
+}
+
+async function importUvtt(file) {
+  const data = parseUvtt(JSON.parse(await file.text()), file.name.replace(/\.[^.]+$/, ''));
+  if (saveTimer) await saveNow();
+  await loadInto({ scene: emptyScene(data.name), assets: new Map(), fogBytes: null });
+  Object.assign(scene.grid, data.grid);
+  await setMapAsset(data.mapAsset, data.name);
+  scene.walls = data.walls;
+  scene.wallsRev++;
+  for (const l of data.lights) scene.effects.push(newLight(l));
+  syncUi();
+  await sendFull();
+  await saveNow();
+  flashHint(`Imported ${data.walls.length} walls and ${data.lights.length} lights. Turn on Dynamic vision under “Walls & vision” to use them.`, 7000);
+}
+
+/* ---------- Foundry VTT import ---------- */
+
+async function importFoundry(files) {
+  const jsonFile = files.find((f) => f.name.toLowerCase().endsWith('.json'));
+  const others = files.filter((f) => f !== jsonFile);
+  const json = JSON.parse(await jsonFile.text());
+  const byName = new Map(others.map((f) => [f.name.toLowerCase(), f]));
+  const resolve = async (src) => {
+    if (window.tabletop) {
+      const hit = await window.tabletop.foundryRead(src, pref('foundryDir', null));
+      if (hit) return hit;
+    }
+    const base = decodeURIComponent(String(src).split(/[?#]/)[0].split('/').pop()).toLowerCase();
+    const f = byName.get(base);
+    return f ? fileAsset(f) : null;
+  };
+  const data = await parseFoundryScene(json, resolve);
+  if (!data.mapAsset) {
+    alert(`Couldn't find the map image “${data.mapSrc}”.\n\nImport again and select the scene .json together with the map image file` +
+      (window.tabletop ? ', or set your Foundry Data folder in the Map panel.' : '.'));
+    return;
+  }
+  if (saveTimer) await saveNow();
+  await loadInto({ scene: emptyScene(data.name), assets: new Map(), fogBytes: null });
+  Object.assign(scene.grid, data.grid);
+  await setMapAsset(data.mapAsset, data.name);
+  scene.walls = data.walls;
+  scene.wallsRev++;
+  scene.vision = data.vision;
+  scene.atmosphere.darkness = Math.min(1, data.darkness * 0.9);
+  for (const l of data.lights) scene.effects.push(newLight(l));
+  for (const t of data.tiles) {
+    const { id } = await addAssetData(t.asset);
+    scene.effects.push({
+      id: uid(), type: 'image', name: t.name || 'Tile', assetId: id, x: t.x, y: t.y, w: t.w, h: t.h, rot: t.rot,
+      opacity: t.opacity, blend: 'source-over', layer: t.layer, hidden: t.hidden, locked: true,
+    });
+  }
+  for (const t of data.tokens) {
+    const assetId = t.asset ? (await addAssetData(t.asset).catch(() => null))?.id : null;
+    scene.tokens.push(newToken({ ...t, assetId, x: t.x, y: t.y }));
+  }
+  if (scene.vision.enabled) updateExploration();
+  syncUi();
+  await sendFull();
+  await saveNow();
+  const notes = [`Imported “${data.name}”: ${data.walls.length} walls, ${data.lights.length} lights, ${data.tiles.length} tiles, ${data.tokens.length} tokens.`, ...data.warnings];
+  flashHint(notes.join(' '), 9000);
+}
+
+async function chooseFoundryDir() {
+  const dir = await window.tabletop.chooseDir();
+  if (dir) { setPref('foundryDir', dir); showFoundryDir(); }
+}
+
+async function showFoundryDir() {
+  const el = $('foundryDirInfo');
+  if (!window.tabletop) { el.textContent = 'Select the scene .json together with its image files.'; return; }
+  const dir = pref('foundryDir', null) || (await window.tabletop.foundryDir());
+  el.innerHTML = '';
+  el.append(dir ? `Foundry data: ${dir} ` : 'Foundry data folder not found; images can be selected with the .json. ');
+  const b = document.createElement('a');
+  b.href = '#';
+  b.textContent = 'Change…';
+  b.onclick = (e) => { e.preventDefault(); chooseFoundryDir(); };
+  el.append(b);
+}
+
+/* ---------- Tokens ---------- */
+
+const PC_COLORS = ['#3d7bd9', '#2f9e5b', '#8e44ad', '#d98e04', '#16a3a3', '#c2569c'];
+
+function newToken(opts) {
+  const kind = opts.kind || 'pc';
+  const count = scene.tokens.filter((t) => t.kind === kind).length;
+  return {
+    id: uid(),
+    kind,
+    name: opts.name || (kind === 'pc' ? `PC ${count + 1}` : `Monster ${count + 1}`),
+    color: opts.color || (kind === 'pc' ? PC_COLORS[count % PC_COLORS.length] : '#b83232'),
+    size: opts.size || 1,
+    hidden: opts.hidden ?? kind === 'npc',
+    showName: kind === 'pc',
+    condition: false,
+    light: null,
+    assetId: opts.assetId || null,
+    x: opts.x,
+    y: opts.y,
+  };
+}
+
+function addToken(opts = {}) {
+  const c = cellCenter(scene.grid, opts.x ?? camera.cx, opts.y ?? camera.cy);
+  const t = newToken({ ...opts, ...c });
+  while (scene.tokens.some((o) => Math.hypot(o.x - t.x, o.y - t.y) < 1)) t.x += scene.grid.size;
+  scene.tokens.push(t);
+  select([t.id]);
+  objectsChanged();
+  return t;
+}
+
+async function addTokensFromFiles(files, at) {
+  let i = 0;
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) continue;
+    const { id } = await addAsset(f);
+    addToken({
+      kind: 'npc', assetId: id, name: f.name.replace(/\.[^.]+$/, ''),
+      x: (at?.x ?? camera.cx) + i++ * scene.grid.size, y: at?.y ?? camera.cy,
+    });
+  }
+}
+
+/* ---------- Effects ---------- */
+
+const TEMPLATE_DEFAULT = { circle: 20, cone: 15, line: 30, square: 10 };
+
+function newLight(l) {
+  return {
+    id: uid(), type: 'light', name: 'Light', x: l.x, y: l.y, rot: 0,
+    bright: l.bright ?? 20, dim: l.dim ?? 40, color: l.color || '#ffcc88', flicker: !!l.flicker,
+    layer: 'above', hidden: !!l.hidden, locked: false,
+  };
+}
+
+async function addEffectsFromFiles(files, at) {
+  let i = 0;
+  for (const f of files) {
+    try {
+      const { id } = await addAsset(f);
+      const w = scene.grid.size * 3;
+      scene.effects.push({
+        id: uid(), type: 'image', name: f.name.replace(/\.[^.]+$/, ''), assetId: id,
+        x: (at?.x ?? camera.cx) + i++ * w * 0.5, y: at?.y ?? camera.cy, w, rot: 0, opacity: 1,
+        blend: /fire|glow|light|magic|spark|flame|portal/i.test(f.name) ? 'screen' : 'source-over',
+        layer: 'below', hidden: false, locked: false,
+      });
+      select([scene.effects.at(-1).id]);
+    } catch (err) {
+      alert(`Could not load ${f.name}: ${err.message}`);
+    }
+  }
+  objectsChanged();
+}
+
+function effectLabel(e) {
+  if (e.type === 'template') return `${TEMPLATE_SHAPES[e.shape]} ${e.size} ft`;
+  if (e.type === 'light') return `${e.name || 'Light'} (${e.bright}/${e.dim} ft)`;
+  return e.name || 'Effect';
+}
+
+/* ---------- Selection & visibility ---------- */
+
+function select(ids, add = false) {
+  if (!add) sel = new Set();
+  for (const id of ids) sel.add(id);
+  selectedWall = null;
+  syncSelectionUi();
+  redraw();
+}
+
+function toggleInSelection(id) {
+  if (sel.has(id)) sel.delete(id);
+  else sel.add(id);
+  syncSelectionUi();
+  redraw();
+}
+
+function hitObject(p) {
+  for (let i = scene.tokens.length - 1; i >= 0; i--) {
+    const t = scene.tokens[i];
+    if (Math.hypot(p.x - t.x, p.y - t.y) <= tokenRadius(scene.grid, t)) return t;
+  }
+  const px = 1 / camera.scale;
+  const order = { roof: 3, above: 2, below: 1 };
+  const effects = scene.effects.filter((e) => !e.locked).sort((a, b) => order[b.layer] - order[a.layer]);
+  // lights first (small handles), then the rest top-most first
+  for (const e of [...effects.filter((x) => x.type === 'light'), ...effects.filter((x) => x.type !== 'light').reverse()]) {
+    if (hitEffect(scene.grid, e, images.get(e.assetId), p, px)) return e;
+  }
+  return null;
+}
+
+function setHidden(objs, hidden) {
+  if (!objs.length) return;
+  for (const o of objs) o.hidden = hidden;
+  objectsChanged();
+  if (scene.vision.enabled) updateExploration();
+}
+
+function toggleHiddenSelection() {
+  const objs = [...selTokens(), ...selEffects()];
+  if (!objs.length) return flashHint('Select tokens or effects first (click, Shift-click or drag a box).');
+  setHidden(objs, !objs.every((o) => o.hidden));
+}
+
+function objectsChanged() {
+  sendObjects();
+  syncSelectionUi();
+  changed();
+}
+
+function deleteSelection() {
+  if (selectedWall) {
+    scene.walls = scene.walls.filter((w) => w.id !== selectedWall);
+    selectedWall = null;
+    return wallsChanged();
+  }
+  if (!sel.size) return;
+  scene.tokens = scene.tokens.filter((t) => !sel.has(t.id));
+  scene.effects = scene.effects.filter((e) => !sel.has(e.id));
+  sel = new Set();
+  objectsChanged();
+}
+
+/* ---------- Walls, doors & vision ---------- */
+
+function wallsChanged() {
+  scene.wallsRev = (scene.wallsRev || 0) + 1;
+  sendPatch({ walls: scene.walls, wallsRev: scene.wallsRev });
+  if (scene.vision.enabled) updateExploration();
+  syncWallUi();
+  changed();
+}
+
+function snapWallPoint(p, free) {
+  const tol = 10 / camera.scale;
+  let best = null, bd = tol;
+  for (const w of scene.walls) {
+    for (const [x, y] of [[w.x1, w.y1], [w.x2, w.y2]]) {
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < bd) { bd = d; best = { x, y }; }
+    }
+  }
+  if (best) return best;
+  if (free) return { x: p.x, y: p.y };
+  if (isHex(scene.grid)) {
+    const c = hexCenter(scene.grid, p.x, p.y);
+    const k = hexCorners(scene.grid, c.x, c.y);
+    let pick = c, d = Math.hypot(c.x - p.x, c.y - p.y);
+    for (let i = 0; i < 12; i += 2) {
+      const dd = Math.hypot(k[i] - p.x, k[i + 1] - p.y);
+      if (dd < d) { d = dd; pick = { x: k[i], y: k[i + 1] }; }
+    }
+    return pick;
+  }
+  const h = scene.grid.size / 2;
+  return {
+    x: scene.grid.ox + Math.round((p.x - scene.grid.ox) / h) * h,
+    y: scene.grid.oy + Math.round((p.y - scene.grid.oy) / h) * h,
+  };
+}
+
+function hitDoor(p) {
+  const r = 12 / camera.scale;
+  return scene.walls.find((w) => w.door && Math.hypot(doorAt(w).x - p.x, doorAt(w).y - p.y) <= r);
+}
+
+function hitWall(p) {
+  const r = 6 / camera.scale;
+  return scene.walls.find((w) => distToSegment(p.x, p.y, w.x1, w.y1, w.x2, w.y2) <= r);
+}
+
+let exploreTimer = null;
+function updateExploration(throttle = false) {
+  if (!scene.map || !scene.vision.enabled || !scene.vision.explore) return;
+  if (throttle) {
+    if (exploreTimer) return;
+    exploreTimer = setTimeout(() => { exploreTimer = null; updateExploration(); }, 120);
+    return;
+  }
+  const polys = sightPolygons(scene).filter((p) => p.length >= 6).map((p) => p.map((v) => Math.round(v * 10) / 10));
+  if (polys.length) fogOp({ mode: 'reveal', shape: 'polys', polys });
+}
+
+/* ---------- Fog ---------- */
+
+function pushFogHistory() {
+  fogHistory.push(fog.snapshot());
+  if (fogHistory.length > 20) fogHistory.shift();
+}
+
+function fogOp(op) {
+  fog.apply(op);
+  send({ t: 'fogop', op });
+  changed();
+}
+
+function brushOp(mode, a, b) {
+  const r = Number($('brushSize').value) / 2;
+  if ($('brushSnap').checked && isHex(scene.grid)) {
+    const seen = new Set(), polys = [];
+    const reach = Math.max(r, scene.grid.size / 2);
+    for (const p of b ? [a, b] : [a]) {
+      for (const c of hexesInRect(scene.grid, p.x - reach, p.y - reach, p.x + reach, p.y + reach)) {
+        const key = `${Math.round(c.x)},${Math.round(c.y)}`;
+        if (seen.has(key) || Math.hypot(c.x - p.x, c.y - p.y) > reach) continue;
+        seen.add(key);
+        polys.push(hexCorners(scene.grid, c.x, c.y));
+      }
+    }
+    return { mode, shape: 'polys', polys };
+  }
+  if ($('brushSnap').checked) {
+    const g = scene.grid.size, rects = [];
+    const seen = new Set();
+    for (const p of b ? [a, b] : [a]) {
+      for (let cx = Math.floor((p.x - r - scene.grid.ox) / g); cx <= Math.floor((p.x + r - scene.grid.ox) / g); cx++) {
+        for (let cy = Math.floor((p.y - r - scene.grid.oy) / g); cy <= Math.floor((p.y + r - scene.grid.oy) / g); cy++) {
+          const x = scene.grid.ox + cx * g, y = scene.grid.oy + cy * g;
+          if (Math.hypot(x + g / 2 - p.x, y + g / 2 - p.y) > Math.max(r, g / 2) || seen.has(cx + ',' + cy)) continue;
+          seen.add(cx + ',' + cy);
+          rects.push([x, y, g]);
+        }
+      }
+    }
+    return { mode, shape: 'cells', rects };
+  }
+  return { mode, shape: 'stroke', r, points: b ? [a.x, a.y, b.x, b.y] : [a.x, a.y] };
+}
+
+function boxRect(a, b, snap) {
+  if (isHex(scene.grid)) snap = false; // hex boxes snap by whole hexes when applied
+  let x1 = Math.min(a.x, b.x), y1 = Math.min(a.y, b.y), x2 = Math.max(a.x, b.x), y2 = Math.max(a.y, b.y);
+  if (snap) {
+    const { size: g, ox, oy } = scene.grid;
+    x1 = ox + Math.floor((x1 - ox) / g) * g; y1 = oy + Math.floor((y1 - oy) / g) * g;
+    x2 = ox + Math.ceil((x2 - ox) / g) * g; y2 = oy + Math.ceil((y2 - oy) / g) * g;
+  }
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+function fogUndo() {
+  const snap = fogHistory.pop();
+  if (!snap) return;
+  fog.restore(snap);
+  fog.toBytes().then((bytes) => send({ t: 'fogfull', fog: bytes }));
+  changed();
+}
+
+/* ---------- Cameras ---------- */
+
+function fitGmCamera() {
+  const r = stage.getBoundingClientRect();
+  viewSize = { w: r.width, h: r.height };
+  if (!scene.map) { Object.assign(camera, { cx: 0, cy: 0, scale: 1 }); return; }
+  camera.cx = scene.map.w / 2;
+  camera.cy = scene.map.h / 2;
+  camera.scale = Math.min(r.width / scene.map.w, r.height / scene.map.h) * 0.95;
+  redraw();
+}
+
+function rotatedPlayerSize() {
+  return scene.view.rot % 180 !== 0 ? { w: playerSize.h, h: playerSize.w } : playerSize;
+}
+
+function applyLock() {
+  if (scene.view.lockCellPx) scene.view.scale = scene.view.lockCellPx / scene.grid.size;
+}
+
+function fitPlayerView(sendIt = true) {
+  if (!scene.map) return;
+  const { w, h } = rotatedPlayerSize();
+  scene.view.cx = scene.map.w / 2;
+  scene.view.cy = scene.map.h / 2;
+  scene.view.scale = Math.min(w / scene.map.w, h / scene.map.h);
+  applyLock();
+  if (sendIt) { sendView(); changed(); }
+}
+
+function matchPlayerToGm() {
+  const { w, h } = rotatedPlayerSize();
+  scene.view.cx = camera.cx;
+  scene.view.cy = camera.cy;
+  scene.view.scale = camera.scale * Math.min(w / viewSize.w, h / viewSize.h);
+  applyLock();
+  sendView();
+  changed();
+}
+
+function zoomPlayer(f) {
+  if (scene.view.lockCellPx) return flashHint('Player zoom is locked to a fixed square size');
+  scene.view.scale *= f;
+  sendView();
+  changed();
+}
+
+function onGmCameraMoved() {
+  if ($('followGm').checked) matchPlayerToGm();
+  redraw();
+}
+
+/* ---------- Pointer input ---------- */
+
+let drag = null;
+let spaceDown = false;
+
+const toMap = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return camera.toMap(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+};
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  const p = toMap(e);
+
+  if (e.button === 2 && chain) { chain = null; return redraw(); }
+  if (e.button === 1 || e.button === 2 || spaceDown) {
+    drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, cx: camera.cx, cy: camera.cy };
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  if (e.button !== 0 || !scene.map) return;
+
+  // Door controls work with every tool except wall drawing.
+  if (tool !== 'wall' && tool !== 'door') {
+    const d = hitDoor(p);
+    if (d) {
+      d.open = !d.open;
+      wallsChanged();
+      return;
+    }
+  }
+
+  switch (tool) {
+    case 'select': {
+      const hit = hitObject(p);
+      if (hit && e.altKey) { setHidden([hit], !hit.hidden); break; }
+      if (hit && e.shiftKey) { toggleInSelection(hit.id); break; }
+      if (hit) {
+        if (!sel.has(hit.id)) select([hit.id]);
+        const moving = [...selTokens(), ...selEffects()];
+        drag = { kind: 'move', start: p, items: moving.map((o) => ({ o, x: o.x, y: o.y })) };
+      } else {
+        if (!e.shiftKey) select([]);
+        drag = { kind: 'marquee', start: p, add: e.shiftKey };
+      }
+      break;
+    }
+    case 'reveal':
+    case 'hide':
+      pushFogHistory();
+      fogOp(brushOp(tool, p));
+      drag = { kind: 'brush', mode: tool, last: p };
+      break;
+    case 'revealRect':
+    case 'hideRect':
+    case 'calibrate':
+      drag = { kind: 'box', start: p };
+      break;
+    case 'wall':
+    case 'door': {
+      const q = snapWallPoint(p, e.shiftKey);
+      if (!chain) {
+        const nearEnd = scene.walls.some((w) => Math.hypot(w.x1 - q.x, w.y1 - q.y) < 1 || Math.hypot(w.x2 - q.x, w.y2 - q.y) < 1);
+        const w = !nearEnd && hitWall(p);
+        if (w) { sel = new Set(); selectedWall = w.id; syncSelectionUi(); break; }
+        selectedWall = null;
+        chain = { ...q, door: tool === 'door' ? 1 : 0 };
+      } else if (Math.hypot(q.x - chain.x, q.y - chain.y) > 1) {
+        scene.walls.push({ id: uid(), x1: chain.x, y1: chain.y, x2: q.x, y2: q.y, door: chain.door, open: false, sight: true });
+        chain = { ...q, door: chain.door };
+        if (chain.door) chain = null; // doors are single segments
+        wallsChanged();
+      }
+      break;
+    }
+    case 'template': {
+      const shape = $('templateShape').value;
+      const o = snapToken(scene.grid, p.x, p.y, 2);
+      const eff = {
+        id: uid(), type: 'template', name: TEMPLATE_SHAPES[shape], shape, size: TEMPLATE_DEFAULT[shape],
+        x: o.x, y: o.y, rot: 0, color: $('templateColor').value, opacity: 0.35,
+        layer: 'above', hidden: false, locked: false, width: 5,
+      };
+      scene.effects.push(eff);
+      select([eff.id]);
+      drag = { kind: 'template', eff, moved: false };
+      break;
+    }
+    case 'light': {
+      const eff = newLight({ x: p.x, y: p.y, flicker: true });
+      scene.effects.push(eff);
+      select([eff.id]);
+      objectsChanged();
+      if (!scene.atmosphere.darkness) flashHint('Lights only show when Darkness is above 0 (Effects & lighting panel).');
+      break;
+    }
+    case 'view':
+      drag = { kind: 'view', start: p, cx: scene.view.cx, cy: scene.view.cy };
+      break;
+    case 'measure': {
+      const c = cellCenter(scene.grid, p.x, p.y);
+      measureLine = { x1: c.x, y1: c.y, x2: c.x, y2: c.y };
+      drag = { kind: 'measure' };
+      break;
+    }
+    case 'ping':
+      ping(p);
+      break;
+  }
+  redraw();
+});
+
+canvas.addEventListener('dblclick', () => {
+  if (chain) { chain = null; redraw(); }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const p = toMap(e);
+  mouseMap = p;
+  if (!drag) {
+    if (['reveal', 'hide', 'wall', 'door'].includes(tool)) redraw();
+    return;
+  }
+  switch (drag.kind) {
+    case 'pan':
+      camera.cx = drag.cx - (e.clientX - drag.sx) / camera.scale;
+      camera.cy = drag.cy - (e.clientY - drag.sy) / camera.scale;
+      onGmCameraMoved();
+      break;
+    case 'move': {
+      drag.moved = true;
+      const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+      for (const it of drag.items) { it.o.x = it.x + dx; it.o.y = it.y + dy; }
+      send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+      if (scene.vision.enabled) updateExploration(true);
+      break;
+    }
+    case 'marquee':
+      preview = { ...boxRect(drag.start, p, false), tool: 'select' };
+      break;
+    case 'brush':
+      if (Math.hypot(p.x - drag.last.x, p.y - drag.last.y) * camera.scale < 3) break;
+      fogOp(brushOp(drag.mode, drag.last, p));
+      drag.last = p;
+      break;
+    case 'box':
+      preview = { ...boxRect(drag.start, p, tool !== 'calibrate' && $('brushSnap').checked), tool };
+      break;
+    case 'template': {
+      const eff = drag.eff;
+      const dist = Math.hypot(p.x - eff.x, p.y - eff.y);
+      if (dist < scene.grid.size / 2 && !drag.moved) break;
+      drag.moved = true;
+      const cells = Math.max(1, Math.round(dist / scene.grid.size));
+      eff.size = (eff.shape === 'square' ? cells * 2 : cells) * scene.grid.feetPerCell;
+      eff.rot = Math.round((Math.atan2(p.y - eff.y, p.x - eff.x) * 180) / Math.PI);
+      send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+      break;
+    }
+    case 'view':
+      scene.view.cx = drag.cx + (p.x - drag.start.x);
+      scene.view.cy = drag.cy + (p.y - drag.start.y);
+      sendView();
+      break;
+    case 'measure': {
+      const c = cellCenter(scene.grid, p.x, p.y);
+      measureLine.x2 = c.x;
+      measureLine.y2 = c.y;
+      if ($('showMeasureToPlayers').checked) send({ t: 'measure', line: measureLine });
+      break;
+    }
+  }
+  redraw();
+});
+
+canvas.addEventListener('pointerup', () => {
+  const d = drag;
+  drag = null;
+  canvas.style.cursor = '';
+  if (!d) return;
+  switch (d.kind) {
+    case 'move':
+      if (d.moved) {
+        for (const { o } of d.items) {
+          if (o.kind) Object.assign(o, snapToken(scene.grid, o.x, o.y, o.size)); // tokens snap; effects stay put
+        }
+        objectsChanged();
+        if (scene.vision.enabled) updateExploration();
+      }
+      break;
+    case 'marquee': {
+      const r = preview;
+      preview = null;
+      if (!r) break;
+      const inside = (o) => o.x >= r.x && o.x <= r.x + r.w && o.y >= r.y && o.y <= r.y + r.h;
+      const ids = [...scene.tokens.filter(inside), ...scene.effects.filter((e) => !e.locked && inside(e))].map((o) => o.id);
+      select(ids, d.add);
+      break;
+    }
+    case 'template':
+      objectsChanged();
+      break;
+    case 'box': {
+      const r = preview;
+      preview = null;
+      if (!r || r.w < 2 || r.h < 2) break;
+      if (tool === 'calibrate') {
+        let size;
+        if (isHex(scene.grid)) {
+          // box drawn around one hex: its flat-to-flat side gives the size; its centre is the origin
+          size = Math.round((scene.grid.type === 'hexRows' ? r.w : r.h) * 2) / 2;
+          Object.assign(scene.grid, { size, ox: +(r.x + r.w / 2).toFixed(1), oy: +(r.y + r.h / 2).toFixed(1) });
+        } else {
+          size = Math.round(((r.w + r.h) / 2) * 2) / 2;
+          Object.assign(scene.grid, { size, ox: +(r.x % size).toFixed(1), oy: +(r.y % size).toFixed(1) });
+        }
+        applyLock();
+        syncGridUi();
+        sendPatch({ grid: scene.grid });
+        sendView();
+        changed();
+        flashHint(`Grid square set to ${size}px. Fine-tune in the Grid panel.`);
+        setTool('select');
+      } else {
+        pushFogHistory();
+        const mode = tool === 'revealRect' ? 'reveal' : 'hide';
+        if (isHex(scene.grid) && $('brushSnap').checked) {
+          const polys = hexesInRect(scene.grid, r.x, r.y, r.x + r.w, r.y + r.h).map((c) => hexCorners(scene.grid, c.x, c.y));
+          fogOp({ mode, shape: 'polys', polys });
+        } else {
+          fogOp({ mode, shape: 'rect', ...r });
+        }
+      }
+      break;
+    }
+    case 'view':
+    case 'pan':
+      changed();
+      break;
+    case 'measure':
+      setTimeout(() => {
+        if (drag?.kind === 'measure') return;
+        measureLine = null;
+        send({ t: 'measure', line: null });
+        redraw();
+      }, 2500);
+      break;
+  }
+  redraw();
+});
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const delta = e.deltaY || e.deltaX;
+  const effs = selEffects();
+  if (effs.length && (e.altKey || e.shiftKey)) {
+    for (const eff of effs) {
+      if (e.shiftKey) eff.rot = ((eff.rot || 0) + (delta > 0 ? 15 : -15) + 360) % 360;
+      else if (eff.type === 'template') eff.size = Math.max(5, eff.size + (delta > 0 ? -5 : 5));
+      else if (eff.type === 'light') { const f = delta > 0 ? 0.9 : 1.1; eff.bright = Math.round(eff.bright * f); eff.dim = Math.max(5, Math.round(eff.dim * f)); }
+      else eff.w = Math.max(10, eff.w * (delta > 0 ? 0.92 : 1.08));
+    }
+    objectsChanged();
+    return;
+  }
+  const f = Math.exp(-delta * 0.0015);
+  if (tool === 'view') return zoomPlayer(f);
+  const r = canvas.getBoundingClientRect();
+  const before = toMap(e);
+  camera.scale = Math.min(20, Math.max(0.02, camera.scale * f));
+  const after = camera.toMap(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+  camera.cx += before.x - after.x;
+  camera.cy += before.y - after.y;
+  onGmCameraMoved();
+}, { passive: false });
+
+function ping(p) {
+  pings.push({ x: p.x, y: p.y, t0: performance.now() });
+  send({ t: 'ping', x: p.x, y: p.y });
+}
+
+/* ---------- Drag & drop files ---------- */
+
+let dropShift = false;
+stage.addEventListener('dragover', (e) => { e.preventDefault(); dropShift = e.shiftKey; stage.classList.add('dragover'); });
+stage.addEventListener('dragleave', () => stage.classList.remove('dragover'));
+stage.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  stage.classList.remove('dragover');
+  const files = [...e.dataTransfer.files];
+  const at = scene.map ? toMap(e) : null;
+  await routeFiles(files, { at, effect: e.shiftKey || dropShift });
+});
+
+async function routeFiles(files, { at, effect } = {}) {
+  const json = files.find((f) => f.name.toLowerCase().endsWith('.json'));
+  if (json) {
+    let data;
+    try { data = JSON.parse(await json.text()); } catch { return alert('That .json file could not be read.'); }
+    if (data.format === 'tabletop-map-scene') return importFile(json);
+    if (data.walls || data.background || data.img) return importFoundry(files).catch((err) => alert('Foundry import failed: ' + err.message));
+    if (data.resolution && data.image) return loadMap(json);
+    return alert('Unrecognised .json file.');
+  }
+  const uvtt = files.find((f) => isUvttName(f.name));
+  if (uvtt) return loadMap(uvtt);
+  const media = files.filter((f) => /^(image|video)\//.test(f.type));
+  if (!media.length) return;
+  if (!scene.map) await loadMap(media.shift());
+  const videos = media.filter((f) => f.type.startsWith('video/'));
+  const imgs = media.filter((f) => !f.type.startsWith('video/'));
+  if (videos.length) await addEffectsFromFiles(videos, at);
+  if (imgs.length) await (effect ? addEffectsFromFiles(imgs, at) : addTokensFromFiles(imgs, at));
+}
+
+async function importFile(file) {
+  try {
+    const data = await store.importSceneFile(file);
+    data.scene.id = uid();
+    if (saveTimer) await saveNow();
+    await loadInto(data);
+    await saveNow();
+  } catch (err) {
+    alert('Could not import scene: ' + err.message);
+  }
+}
+
+/* ---------- Tools & keyboard ---------- */
+
+const HINTS = {
+  select: 'Click to select, Shift-click or drag a box for several, Alt-click hides/reveals. T toggles visibility, Del deletes.',
+  reveal: 'Paint to reveal. [ and ] change brush size. Ctrl+Z undoes.',
+  hide: 'Paint to hide. [ and ] change brush size. Ctrl+Z undoes.',
+  revealRect: 'Drag a box to reveal it.',
+  hideRect: 'Drag a box to cover it with fog.',
+  wall: 'Click to add wall points (snaps to half-squares and wall ends; hold Shift for free placement). Double-click, Esc or right-click ends. Click a wall to select it.',
+  door: 'Click two points to place a door. Click a door’s icon with any other tool to open/close it.',
+  template: 'Drag from the origin square corner to size and aim the template. Alt+wheel resizes, Shift+wheel rotates.',
+  light: 'Click to place a light. Needs Darkness above 0 to be visible.',
+  view: 'Drag to move what players see. Wheel zooms the player view.',
+  measure: 'Drag to measure. Players see it too unless turned off.',
+  ping: 'Click to ping a spot on both screens.',
+  calibrate: 'Zoom in and drag a box exactly over ONE grid square printed on the map (for hex grids: a box tightly around one hex).',
+};
+
+function setTool(t) {
+  if (t !== 'wall' && t !== 'door') chain = null;
+  tool = t;
+  document.querySelectorAll('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
+  canvas.style.cursor = { select: 'default', view: 'move' }[t] || 'crosshair';
+  $('hint').textContent = HINTS[t] || '';
+  if ((t === 'wall' || t === 'door') && !$('showWalls').checked) { $('showWalls').checked = true; }
+  redraw();
+}
+document.querySelectorAll('#tools button').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
+
+let hintTimer;
+function flashHint(text, ms = 3500) {
+  $('hint').textContent = text;
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => ($('hint').textContent = HINTS[tool] || ''), ms);
+}
+
+addEventListener('keydown', (e) => {
+  if (e.target.matches('input, select, textarea')) return;
+  if (e.code === 'Space') { spaceDown = true; canvas.style.cursor = 'grab'; e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); return fogUndo(); }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  const keys = {
+    s: 'select', r: 'reveal', h: 'hide', R: 'revealRect', H: 'hideRect', w: 'wall', d: 'door',
+    a: 'template', l: 'light', v: 'view', m: 'measure', p: 'ping',
+  };
+  if (keys[k]) return setTool(keys[k]);
+  if (k === 'b') return toggleBlackout();
+  if (k === 'c') return coverShown ? (setCoverShown(false), send({ t: 'cover', show: false })) : showCover();
+  if (k === 'C') return revealCover();
+  if (k === 't') return toggleHiddenSelection();
+  if (k === '[' || k === ']') {
+    const el = $('brushSize');
+    el.value = Number(el.value) * (k === ']' ? 1.2 : 1 / 1.2);
+    setPref('brush', el.value);
+    return redraw();
+  }
+  if (k === 'Delete' || k === 'Backspace') return deleteSelection();
+  if (k === 'Escape') {
+    if (chain) chain = null;
+    else select([]);
+    redraw();
+  }
+});
+addEventListener('keyup', (e) => {
+  if (e.code === 'Space') { spaceDown = false; canvas.style.cursor = ''; setTool(tool); }
+});
+
+/* ---------- Title cover & animated reveal ---------- */
+
+function coverPayload() {
+  return { ...scene.cover, title: scene.cover.title || scene.name };
+}
+
+function sendCover() {
+  sendObjects(); // makes sure the cover image has reached the player
+  send({ t: 'cover', show: coverShown, cover: coverPayload() });
+}
+
+function setCoverShown(on) {
+  coverShown = on;
+  $('coverBtn').classList.toggle('toggled', on);
+  $('coverBtn').textContent = on ? 'Cover ON' : 'Cover';
+  $('coverShow').textContent = on ? 'Hide cover (no animation)' : 'Show cover';
+  if (!playerConnected && on) flashHint('The player display is not open yet; the cover will show when it connects.');
+}
+
+function showCover() {
+  setCoverShown(true);
+  sendCover();
+}
+
+function revealCover() {
+  if (!coverShown) return flashHint('The cover is not showing. Press Cover first, set up the map, then Reveal.');
+  setCoverShown(false);
+  send({ t: 'reveal', anim: scene.cover.anim, duration: scene.cover.duration });
+}
+
+function coverChanged() {
+  if (coverShown) sendCover();
+  syncCoverUi();
+  changed();
+}
+
+$('coverAnim').replaceChildren(...Object.entries(REVEAL_ANIMS).map(([k, v]) => new Option(v, k)));
+$('coverTitle').oninput = (e) => { scene.cover.title = e.target.value; coverChanged(); };
+$('coverSubtitle').oninput = (e) => { scene.cover.subtitle = e.target.value; coverChanged(); };
+$('coverAnim').onchange = (e) => { scene.cover.anim = e.target.value; changed(); };
+$('coverDuration').onchange = (e) => { scene.cover.duration = Math.min(20, Math.max(0.5, Number(e.target.value) || 4)); changed(); };
+$('coverImage').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  scene.cover.assetId = (await addAsset(f)).id;
+  coverChanged();
+};
+$('coverImageClear').onclick = () => { scene.cover.assetId = null; coverChanged(); };
+$('coverShow').onclick = () => (coverShown ? (setCoverShown(false), send({ t: 'cover', show: false })) : showCover());
+$('coverReveal').onclick = revealCover;
+$('coverBtn').onclick = () => (coverShown ? (setCoverShown(false), send({ t: 'cover', show: false })) : showCover());
+$('revealBtn').onclick = revealCover;
+
+function syncCoverUi() {
+  $('coverTitle').value = scene.cover.title;
+  $('coverTitle').placeholder = scene.name;
+  $('coverSubtitle').value = scene.cover.subtitle;
+  $('coverAnim').value = scene.cover.anim;
+  $('coverDuration').value = scene.cover.duration;
+  $('coverImageClear').disabled = !scene.cover.assetId;
+}
+
+function toggleBlackout() {
+  blackout = !blackout;
+  $('blackoutBtn').classList.toggle('toggled', blackout);
+  $('blackoutBtn').textContent = blackout ? 'Blackout ON' : 'Blackout';
+  send({ t: 'blackout', on: blackout });
+}
+
+/* ---------- Side panel: scenes, map, player view ---------- */
+
+$('sceneName').addEventListener('input', (e) => { scene.name = e.target.value || 'Untitled scene'; if (!scene.cover.title) coverChanged(); else changed(); });
+$('newScene').onclick = newScene;
+$('exportScene').onclick = async () => store.exportScene(scene, assets, scene.map ? await fog.toBytes() : null);
+$('importScene').onchange = (e) => { e.target.files[0] && importFile(e.target.files[0]); e.target.value = ''; };
+$('mapFile').onchange = (e) => { e.target.files[0] && loadMap(e.target.files[0]); e.target.value = ''; };
+$('foundryFile').onchange = (e) => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.some((f) => f.name.toLowerCase().endsWith('.json'))) return alert('Select the scene .json exported from Foundry (plus its images if needed).');
+  importFoundry(files).catch((err) => alert('Foundry import failed: ' + err.message));
+};
+
+$('viewFit').onclick = () => fitPlayerView();
+$('viewMatch').onclick = matchPlayerToGm;
+$('viewZoomIn').onclick = () => zoomPlayer(1.25);
+$('viewZoomOut').onclick = () => zoomPlayer(0.8);
+$('viewRotate').onclick = () => { scene.view.rot = (scene.view.rot + 90) % 360; sendView(); changed(); };
+$('followGm').onchange = (e) => e.target.checked && matchPlayerToGm();
+$('lockCellPx').onchange = (e) => {
+  const v = Number(e.target.value);
+  scene.view.lockCellPx = v >= 10 ? v : null;
+  applyLock();
+  sendView();
+  changed();
+};
+$('ppiHint').textContent = 'Rough guide for 1-inch squares: 55″ 4K TV ≈ 80 px, 55″ 1080p TV ≈ 40 px, 32″ 1440p monitor ≈ 92 px.';
+
+/* ---------- Side panel: fog, walls, atmosphere ---------- */
+
+$('fogEnabled').onchange = (e) => { scene.fogEnabled = e.target.checked; sendPatch({ fogEnabled: scene.fogEnabled }); changed(); };
+$('brushSize').value = pref('brush', 80);
+$('brushSize').oninput = (e) => { setPref('brush', e.target.value); redraw(); };
+$('brushSnap').checked = pref('brushSnap', false);
+$('brushSnap').onchange = (e) => setPref('brushSnap', e.target.checked);
+$('fogAlpha').value = pref('fogAlpha', 0.5);
+$('fogAlpha').oninput = (e) => { setPref('fogAlpha', Number(e.target.value)); redraw(); };
+$('revealAll').onclick = () => { if (!scene.map) return; pushFogHistory(); fogOp({ mode: 'reveal', shape: 'all' }); };
+$('hideAll').onclick = () => { if (!scene.map) return; pushFogHistory(); fogOp({ mode: 'hide', shape: 'all' }); };
+$('fogUndo').onclick = fogUndo;
+
+$('visionEnabled').onchange = (e) => {
+  scene.vision.enabled = e.target.checked;
+  sendPatch({ vision: scene.vision });
+  if (scene.vision.enabled) {
+    updateExploration();
+    if (!visibleTokens().some((t) => t.vision ?? t.kind === 'pc')) flashHint('Players now see only what visible PC tokens can see. Add a PC token to reveal anything.', 6000);
+  }
+  changed();
+};
+$('visionExplore').onchange = (e) => { scene.vision.explore = e.target.checked; sendPatch({ vision: scene.vision }); updateExploration(); changed(); };
+$('showWalls').checked = pref('showWalls', true);
+$('showWalls').onchange = (e) => { setPref('showWalls', e.target.checked); redraw(); };
+$('wallToggleDoor').onclick = () => {
+  const w = scene.walls.find((x) => x.id === selectedWall);
+  if (!w) return flashHint('Pick the Walls tool and click a wall to select it first.');
+  w.door = w.door ? 0 : 1;
+  w.open = false;
+  wallsChanged();
+};
+$('wallClear').onclick = () => {
+  if (!scene.walls.length || !confirm(`Delete all ${scene.walls.length} walls and doors?`)) return;
+  scene.walls = [];
+  wallsChanged();
+};
+
+function syncWallUi() {
+  const doors = scene.walls.filter((w) => w.door).length;
+  $('wallInfo').textContent = `${scene.walls.length - doors} walls, ${doors} doors.` + (scene.walls.length ? ' Click a door icon on the map to open/close it.' : ' Draw them with the Walls tool, or import a .dd2vtt / Foundry scene.');
+  $('visionEnabled').checked = scene.vision.enabled;
+  $('visionExplore').checked = scene.vision.explore;
+}
+
+const atmo = (key, read, evt = 'input') => $(key === 'darkness' ? 'darkness' : key === 'intensity' ? 'weatherIntensity' : 'weather').addEventListener(evt, (e) => {
+  scene.atmosphere[key] = read(e.target);
+  sendPatch({ atmosphere: scene.atmosphere });
+  changed();
+});
+atmo('weather', (el) => el.value, 'change');
+atmo('intensity', (el) => Number(el.value));
+atmo('darkness', (el) => Number(el.value));
+
+/* ---------- Side panel: grid ---------- */
+
+const gridFields = {
+  gridType: ['type', String],
+  gridSize: ['size', Number], gridOx: ['ox', Number], gridOy: ['oy', Number],
+  gridColor: ['color', String], gridOpacity: ['opacity', Number],
+  gridShowGM: ['showGM', Boolean], gridShowPlayer: ['showPlayer', Boolean],
+  gridFeet: ['feetPerCell', Number], gridDiagonal: ['diagonal', String],
+};
+for (const [id, [key, cast]] of Object.entries(gridFields)) {
+  const el = $(id);
+  el.addEventListener(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    const v = el.type === 'checkbox' ? el.checked : cast(el.value);
+    if (cast === Number && !(v > 0 || (key !== 'size' && key !== 'feetPerCell' && Number.isFinite(v)))) return;
+    scene.grid[key] = v;
+    if (key === 'size') { applyLock(); sendView(); }
+    if (key === 'type') {
+      syncGridUi();
+      if (v !== 'square') flashHint('Hex grid on. Use Align grid and drag a box around ONE hex to line it up with the map.', 6000);
+    }
+    sendPatch({ grid: scene.grid });
+    changed();
+  });
+}
+
+function syncGridUi() {
+  for (const [id, [key]] of Object.entries(gridFields)) {
+    const el = $(id);
+    if (el.type === 'checkbox') el.checked = scene.grid[key];
+    else el.value = scene.grid[key];
+  }
+  const hex = isHex(scene.grid);
+  $('gridDiagonalWrap').hidden = hex;
+  $('gridSizeLabel').firstChild.textContent = hex ? 'Hex size, flat side to flat side (map px) ' : 'Square size (map px) ';
+  $('gridOffsetHint').hidden = !hex;
+  $('brushSnapLabel').lastChild.textContent = hex ? ' Brush & boxes reveal whole hexes' : ' Brush & boxes reveal whole grid squares';
+}
+
+/* ---------- Side panel: tokens ---------- */
+
+$('addPC').onclick = () => scene.map && addToken({ kind: 'pc' });
+$('addNPC').onclick = () => scene.map && addToken({ kind: 'npc' });
+$('tokenImage').onchange = (e) => { if (scene.map) addTokensFromFiles([...e.target.files]); e.target.value = ''; };
+$('revealSel').onclick = () => setHidden([...selTokens(), ...selEffects()], false);
+$('hideSel').onclick = () => setHidden([...selTokens(), ...selEffects()], true);
+
+$('tLight').replaceChildren(new Option('None', ''), ...Object.entries(LIGHT_PRESETS).map(([k, v]) => new Option(v.label, k)));
+
+const oneToken = () => (sel.size === 1 ? findToken([...sel][0]) : null);
+const oneEffect = () => (sel.size === 1 ? findEffect([...sel][0]) : null);
+
+function bindField(getObj, id, key, read, evt = 'input', after) {
+  $(id).addEventListener(evt, () => {
+    const o = getObj();
+    if (!o) return;
+    o[key] = read($(id));
+    after?.(o);
+    sendObjects();
+    renderLists();
+    changed();
+  });
+}
+const tokenField = (id, key, read, evt, after) => bindField(oneToken, id, key, read, evt, after);
+tokenField('tName', 'name', (el) => el.value);
+tokenField('tColor', 'color', (el) => el.value);
+tokenField('tSize', 'size', (el) => Number(el.value), 'change', (t) => Object.assign(t, snapToken(scene.grid, t.x, t.y, t.size)));
+tokenField('tLight', 'light', (el) => el.value || null, 'change', () => {
+  if (!scene.atmosphere.darkness) flashHint('Token light shows when Darkness is above 0.');
+});
+tokenField('tHidden', 'hidden', (el) => el.checked, 'change', () => scene.vision.enabled && updateExploration());
+tokenField('tShowName', 'showName', (el) => el.checked, 'change');
+tokenField('tVision', 'vision', (el) => el.checked, 'change', () => scene.vision.enabled && updateExploration());
+tokenField('tCondition', 'condition', (el) => el.checked, 'change');
+$('tImage').onchange = async (e) => {
+  const t = oneToken();
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!t || !f) return;
+  t.assetId = (await addAsset(f)).id;
+  objectsChanged();
+};
+$('tDelete').onclick = deleteSelection;
+$('tDuplicate').onclick = () => {
+  const t = oneToken();
+  if (!t) return;
+  const copy = { ...t, id: uid(), x: t.x + scene.grid.size * Math.max(1, t.size) };
+  copy.name = t.name.replace(/\d+$/, (n) => String(Number(n) + 1));
+  if (copy.name === t.name) copy.name += ' 2';
+  scene.tokens.push(copy);
+  select([copy.id]);
+  objectsChanged();
+};
+
+/* ---------- Side panel: effects ---------- */
+
+$('effectFile').onchange = (e) => { if (scene.map) addEffectsFromFiles([...e.target.files]); e.target.value = ''; };
+$('eShape').replaceChildren(...Object.entries(TEMPLATE_SHAPES).map(([k, v]) => new Option(v, k)));
+const effectField = (id, key, read, evt, after) => bindField(oneEffect, id, key, read, evt, after);
+effectField('eName', 'name', (el) => el.value);
+effectField('eLayer', 'layer', (el) => el.value, 'change');
+effectField('eRot', 'rot', (el) => Number(el.value) || 0);
+effectField('eOpacity', 'opacity', (el) => Number(el.value));
+effectField('eShape', 'shape', (el) => el.value, 'change');
+effectField('eSize', 'size', (el) => Math.max(5, Number(el.value) || 5));
+effectField('eColor', 'color', (el) => el.value);
+effectField('eWidth', 'w', (el) => Math.max(0.25, Number(el.value) || 1) * scene.grid.size, 'input', (o) => { if (o.h) o.h = undefined; });
+effectField('eBlend', 'blend', (el) => el.value, 'change');
+effectField('eBright', 'bright', (el) => Math.max(0, Number(el.value) || 0));
+effectField('eDim', 'dim', (el) => Math.max(0, Number(el.value) || 0));
+effectField('eFlicker', 'flicker', (el) => el.checked, 'change');
+effectField('eHidden', 'hidden', (el) => el.checked, 'change');
+effectField('eLocked', 'locked', (el) => el.checked, 'change');
+$('eDelete').onclick = deleteSelection;
+$('eDuplicate').onclick = () => {
+  const e = oneEffect();
+  if (!e) return;
+  const copy = { ...structuredClone(e), id: uid(), x: e.x + scene.grid.size, y: e.y + scene.grid.size };
+  scene.effects.push(copy);
+  select([copy.id]);
+  objectsChanged();
+};
+
+/* ---------- Lists & editors ---------- */
+
+function listItem(o, label, color, onSelect) {
+  const li = document.createElement('li');
+  li.className = sel.has(o.id) ? 'active' : '';
+  li.innerHTML = `<button class="eye" title="Visible to players? (click to toggle)"></button><span class="dot"></span><span class="name"></span>`;
+  const eye = li.querySelector('.eye');
+  eye.textContent = o.hidden ? '⊘' : '👁';
+  eye.classList.toggle('off', !!o.hidden);
+  eye.onclick = (ev) => { ev.stopPropagation(); setHidden([o], !o.hidden); };
+  li.querySelector('.dot').style.background = color;
+  li.querySelector('.name').textContent = label;
+  li.onclick = (ev) => (ev.shiftKey ? toggleInSelection(o.id) : select([o.id]));
+  li.ondblclick = () => { camera.cx = o.x; camera.cy = o.y; onGmCameraMoved(); };
+  return li;
+}
+
+function renderLists() {
+  $('tokenList').replaceChildren(...scene.tokens.map((t) => listItem(t, t.name, t.color)));
+  $('effectList').replaceChildren(...scene.effects.map((e) =>
+    listItem(e, effectLabel(e) + (e.locked ? ' 🔒' : ''), e.type === 'image' ? '#888' : e.color)));
+}
+
+function syncSelectionUi() {
+  renderLists();
+  const t = oneToken();
+  $('tokenEditor').hidden = !t;
+  if (t) {
+    $('tName').value = t.name;
+    $('tColor').value = t.color;
+    $('tSize').value = String(t.size);
+    $('tLight').value = t.light || '';
+    $('tHidden').checked = t.hidden;
+    $('tShowName').checked = t.showName;
+    $('tVision').checked = t.vision ?? t.kind === 'pc';
+    $('tCondition').checked = t.condition;
+  }
+  const e = oneEffect();
+  $('effectEditor').hidden = !e;
+  if (e) {
+    document.querySelectorAll('#effectEditor [data-for]').forEach((el) => {
+      el.hidden = !el.dataset.for.split(' ').includes(e.type);
+    });
+    $('eName').value = e.name || '';
+    $('eLayer').value = e.layer;
+    $('eRot').value = e.rot || 0;
+    $('eOpacity').value = e.opacity ?? 1;
+    $('eHidden').checked = e.hidden;
+    $('eLocked').checked = !!e.locked;
+    if (e.type === 'template') { $('eShape').value = e.shape; $('eSize').value = e.size; }
+    if (e.type !== 'image') $('eColor').value = e.color;
+    if (e.type === 'image') { $('eWidth').value = +(e.w / scene.grid.size).toFixed(2); $('eBlend').value = e.blend || 'source-over'; }
+    if (e.type === 'light') { $('eBright').value = e.bright; $('eDim').value = e.dim; $('eFlicker').checked = !!e.flicker; }
+  }
+}
+
+function syncUi() {
+  $('sceneName').value = scene.name;
+  $('mapInfo').textContent = scene.map ? `${scene.map.w} × ${scene.map.h} px${isVideoMap() ? ' (animated)' : ''}` : 'No map loaded.';
+  $('dropHint').hidden = !!scene.map;
+  $('fogEnabled').checked = scene.fogEnabled;
+  $('lockCellPx').value = scene.view.lockCellPx || '';
+  $('weather').value = scene.atmosphere.weather;
+  $('weatherIntensity').value = scene.atmosphere.intensity;
+  $('darkness').value = scene.atmosphere.darkness;
+  syncGridUi();
+  syncWallUi();
+  syncSelectionUi();
+  syncCoverUi();
+}
+
+const isVideoMap = () => scene.map && assets.get(scene.map.assetId)?.mime.startsWith('video/');
+
+/* ---------- Player window / displays ---------- */
+
+async function refreshDisplays(list) {
+  const selEl = $('displaySelect');
+  if (!window.tabletop) { selEl.hidden = true; return; }
+  list = list || (await window.tabletop.listDisplays());
+  const prev = selEl.value;
+  selEl.replaceChildren(...list.map((d) => new Option(d.label, d.id)));
+  const ext = list.find((d) => !d.primary);
+  selEl.value = list.some((d) => String(d.id) === prev) ? prev : String((ext || list[0])?.id ?? '');
+}
+window.tabletop?.onDisplaysChanged(refreshDisplays);
+
+$('openPlayer').onclick = () => {
+  if (window.tabletop) window.tabletop.openPlayer(Number($('displaySelect').value));
+  else window.open('player.html', 'tabletop-player', 'popup,width=1280,height=720');
+};
+$('blackoutBtn').onclick = toggleBlackout;
+
+/* ---------- Render loop ---------- */
+
+function overlay(c, px) {
+  if (preview) {
+    c.save();
+    c.lineWidth = 2 * px;
+    c.strokeStyle = { calibrate: '#ffd34d', revealRect: '#7ee29a', select: '#4da3ff' }[preview.tool] || '#ff6b6b';
+    c.setLineDash([8 * px, 5 * px]);
+    c.strokeRect(preview.x, preview.y, preview.w, preview.h);
+    c.restore();
+  }
+  if (!mouseMap || spaceDown) return;
+  if (tool === 'reveal' || tool === 'hide') {
+    c.save();
+    c.lineWidth = 1.5 * px;
+    c.strokeStyle = tool === 'reveal' ? '#7ee29a' : '#ff6b6b';
+    c.beginPath();
+    c.arc(mouseMap.x, mouseMap.y, Number($('brushSize').value) / 2, 0, Math.PI * 2);
+    c.stroke();
+    c.restore();
+  }
+  if (tool === 'wall' || tool === 'door') {
+    const q = snapWallPoint(mouseMap, false);
+    c.save();
+    c.fillStyle = '#ffd34d';
+    c.beginPath();
+    c.arc(q.x, q.y, 4 * px, 0, Math.PI * 2);
+    c.fill();
+    if (chain) {
+      c.strokeStyle = chain.door ? '#ff9f43' : '#ffd34d';
+      c.lineWidth = 3 * px;
+      c.setLineDash([8 * px, 5 * px]);
+      c.beginPath();
+      c.moveTo(chain.x, chain.y);
+      c.lineTo(q.x, q.y);
+      c.stroke();
+    }
+    c.restore();
+  }
+}
+
+function frame() {
+  const now = performance.now();
+  pings = pings.filter((p) => now - p.t0 < 1600);
+  if (dirty || pings.length || sceneAnimates(scene, images)) {
+    viewSize = fitCanvas(canvas);
+    const pcam = new Camera(scene.view.cx, scene.view.cy, scene.view.scale, scene.view.rot);
+    render(ctx, viewSize.w, viewSize.h, scene, {
+      role: 'gm', camera, images, fog, time: now,
+      fogAlpha: Number($('fogAlpha').value),
+      selected: sel, selectedWall, showWalls: $('showWalls').checked || tool === 'wall' || tool === 'door',
+      pings, measureLine, overlay,
+      playerRect: scene.map && playerConnected ? pcam.corners(playerSize.w, playerSize.h) : null,
+    });
+    dirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+new ResizeObserver(redraw).observe(stage);
+canvas.addEventListener('pointerleave', () => { mouseMap = null; redraw(); });
+
+/* ---------- Boot ---------- */
+
+(async () => {
+  setTool('select');
+  showFoundryDir();
+  await refreshDisplays();
+  const list = await store.listScenes();
+  const last = list.find((s) => s.id === pref('lastScene')) || list[0];
+  if (last) await switchScene(last.id);
+  else await newScene();
+  requestAnimationFrame(frame);
+})();

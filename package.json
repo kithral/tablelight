@@ -1,0 +1,16 @@
+{
+  "name": "tabletop-map",
+  "productName": "Tabletop Map",
+  "version": "0.1.0",
+  "description": "Battle map display for tabletop RPGs: GM view on one screen, player view on another.",
+  "main": "electron/main.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron . --ozone-platform=x11",
+    "start:wayland": "electron . --ozone-platform=wayland",
+    "web": "node tools/serve.js"
+  },
+  "devDependencies": {
+    "electron": "^44.0.0"
+  }
+}

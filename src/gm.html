@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'">
+  <title>Tabletop Map — GM</title>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="gm">
+  <header class="topbar">
+    <strong class="brand">Tabletop Map</strong>
+    <input id="sceneName" class="scene-name" title="Scene name">
+    <span class="spacer"></span>
+    <select id="displaySelect" title="Display for the player window"></select>
+    <button id="openPlayer" class="primary">Open player display</button>
+    <button id="coverBtn" title="Put the title cover over the player display (C)">Cover</button>
+    <button id="revealBtn" title="Reveal the map with the chosen animation (Shift+C)">Reveal ▶</button>
+    <button id="blackoutBtn" title="Hide everything on the player display (B)">Blackout</button>
+    <span id="playerStatus" class="status off">Player display: not connected</span>
+  </header>
+
+  <nav class="tools" id="tools">
+    <button data-tool="select" title="Select / move tokens and effects (S). Shift-click or drag a box to select several.">✥<span>Select</span></button>
+    <button data-tool="reveal" title="Reveal brush (R)">◐<span>Reveal</span></button>
+    <button data-tool="hide" title="Hide brush (H)">◑<span>Hide</span></button>
+    <button data-tool="revealRect" title="Reveal rectangle (Shift+R)">▭<span>Rev. box</span></button>
+    <button data-tool="hideRect" title="Hide rectangle (Shift+H)">▬<span>Hide box</span></button>
+    <hr>
+    <button data-tool="wall" title="Draw walls (W): click to add points, double-click / Esc / right-click to finish">▙<span>Walls</span></button>
+    <button data-tool="door" title="Draw doors (D)">⊟<span>Doors</span></button>
+    <button data-tool="template" title="Spell templates (A): drag from the origin">◬<span>Template</span></button>
+    <button data-tool="light" title="Place a light source (L)">✺<span>Light</span></button>
+    <hr>
+    <button data-tool="view" title="Move player view (V). Wheel zooms the player view.">▣<span>Player view</span></button>
+    <button data-tool="measure" title="Measure distance (M)">📏<span>Measure</span></button>
+    <button data-tool="ping" title="Ping a spot on both screens (P)">◎<span>Ping</span></button>
+    <button data-tool="calibrate" title="Drag a box exactly over one grid square to align the grid">⌗<span>Align grid</span></button>
+  </nav>
+
+  <main class="stage" id="stage">
+    <canvas id="board"></canvas>
+    <div id="dropHint" class="drop-hint">
+      <h2>Drop a map here</h2>
+      <p>Images, animated maps (.webm / .mp4 / .gif), Universal VTT files (.dd2vtt / .uvtt)<br>
+        or a Foundry scene export (.json, together with its images).<br>
+        Right-drag or Space-drag to pan, wheel to zoom.</p>
+    </div>
+    <div id="hint" class="tool-hint"></div>
+  </main>
+
+  <aside class="panel">
+    <details open>
+      <summary>Scenes</summary>
+      <div class="row">
+        <button id="newScene">New</button>
+        <button id="exportScene">Export…</button>
+        <label class="btn">Import…<input type="file" id="importScene" accept=".json,application/json" hidden></label>
+      </div>
+      <ul id="sceneList" class="list"></ul>
+    </details>
+
+    <details open>
+      <summary>Cover &amp; reveal</summary>
+      <p class="muted small">A title card over the player display. Set up the map underneath, then reveal it.</p>
+      <label class="field">Title <input id="coverTitle" placeholder="(scene name)"></label>
+      <label class="field">Subtitle <input id="coverSubtitle" placeholder="e.g. Chapter 2 — The Sunken Keep"></label>
+      <div class="row">
+        <label class="btn">Cover image…<input type="file" id="coverImage" accept="image/*" hidden></label>
+        <button id="coverImageClear">No image</button>
+      </div>
+      <div class="row">
+        <label class="field">Reveal animation <select id="coverAnim"></select></label>
+        <label class="field">Seconds <input type="number" id="coverDuration" min="0.5" max="20" step="0.5"></label>
+      </div>
+      <div class="row">
+        <button id="coverShow">Show cover</button>
+        <button id="coverReveal" class="primary">Reveal ▶</button>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Map</summary>
+      <label class="btn block">Load map (image / video / .dd2vtt)…<input type="file" id="mapFile" accept="image/*,video/webm,video/mp4,.dd2vtt,.uvtt,.df2vtt" hidden></label>
+      <label class="btn block" title="In Foundry: right-click a scene → Export Data. Select that .json, plus the map image if it isn't in your Foundry Data folder.">Import Foundry scene…<input type="file" id="foundryFile" accept=".json,image/*,video/*" multiple hidden></label>
+      <p class="muted small" id="foundryDirInfo"></p>
+      <p class="muted" id="mapInfo">No map loaded.</p>
+    </details>
+
+    <details open>
+      <summary>Player display</summary>
+      <div class="row">
+        <button id="viewFit" title="Fit the whole map on the player display">Fit map</button>
+        <button id="viewMatch" title="Show players what you're looking at">Match my view</button>
+      </div>
+      <div class="row">
+        <button id="viewZoomOut">−</button>
+        <button id="viewZoomIn">+</button>
+        <button id="viewRotate" title="Rotate 90° — for a TV lying flat on the table">⟳ 90°</button>
+      </div>
+      <label class="check"><input type="checkbox" id="followGm"> Players follow my view</label>
+      <label class="field" title="For a screen lying on the table: lock each grid square to this many pixels on the player display (e.g. the display's pixels per inch for 1-inch squares).">
+        Lock square size (px)
+        <input type="number" id="lockCellPx" min="10" max="400" step="1" placeholder="off">
+      </label>
+      <p class="muted small" id="ppiHint"></p>
+      <label class="check"><input type="checkbox" id="showMeasureToPlayers" checked> Show measurements to players</label>
+    </details>
+
+    <details open>
+      <summary>Tokens</summary>
+      <div class="row">
+        <button id="addPC">+ PC</button>
+        <button id="addNPC">+ Monster</button>
+        <label class="btn">+ From image<input type="file" id="tokenImage" accept="image/*" multiple hidden></label>
+      </div>
+      <div class="row">
+        <button id="revealSel" title="Show selected tokens/effects to players">👁 Reveal sel.</button>
+        <button id="hideSel" title="Hide selected tokens/effects from players">⊘ Hide sel.</button>
+      </div>
+      <ul id="tokenList" class="list"></ul>
+      <div id="tokenEditor" class="editor" hidden>
+        <label class="field">Name <input id="tName"></label>
+        <div class="row">
+          <label class="field">Color <input type="color" id="tColor"></label>
+          <label class="field">Size
+            <select id="tSize">
+              <option value="0.5">Tiny</option>
+              <option value="1">Small / Medium</option>
+              <option value="2">Large</option>
+              <option value="3">Huge</option>
+              <option value="4">Gargantuan</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">Carries light <select id="tLight"></select></label>
+        <label class="check"><input type="checkbox" id="tHidden"> Hidden from players</label>
+        <label class="check"><input type="checkbox" id="tShowName"> Show name to players</label>
+        <label class="check" title="With dynamic vision on, the players see what this token sees"><input type="checkbox" id="tVision"> Has vision (PC)</label>
+        <label class="check"><input type="checkbox" id="tCondition"> Condition marker</label>
+        <div class="row">
+          <label class="btn">Image…<input type="file" id="tImage" accept="image/*" hidden></label>
+          <button id="tDuplicate">Duplicate</button>
+          <button id="tDelete" class="danger">Delete</button>
+        </div>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Effects &amp; lighting</summary>
+      <div class="row">
+        <label class="field">Weather
+          <select id="weather">
+            <option value="none">None</option>
+            <option value="rain">Rain</option>
+            <option value="snow">Snow</option>
+            <option value="fog">Mist</option>
+            <option value="embers">Embers</option>
+          </select>
+        </label>
+        <label class="field">Intensity <input type="range" id="weatherIntensity" min="0.1" max="1" step="0.05"></label>
+      </div>
+      <label class="field">Darkness (lights cut through) <input type="range" id="darkness" min="0" max="1" step="0.05"></label>
+      <div class="row">
+        <label class="field">Template shape
+          <select id="templateShape">
+            <option value="circle">Circle / sphere</option>
+            <option value="cone">Cone</option>
+            <option value="line">Line</option>
+            <option value="square">Cube / square</option>
+          </select>
+        </label>
+        <label class="field">Color <input type="color" id="templateColor" value="#ff7a1a"></label>
+      </div>
+      <label class="btn block" title="Image or video overlay such as fire, a magic circle, a spell effect. Tip: Shift-drop an image onto the map, or drop a video.">+ Image / video effect…<input type="file" id="effectFile" accept="image/*,video/webm,video/mp4" multiple hidden></label>
+      <ul id="effectList" class="list"></ul>
+      <div id="effectEditor" class="editor" hidden>
+        <label class="field">Name <input id="eName"></label>
+        <div class="row">
+          <label class="field">Layer
+            <select id="eLayer">
+              <option value="below">Below tokens</option>
+              <option value="above">Above tokens</option>
+              <option value="roof">Roof (fades when a PC is under it)</option>
+            </select>
+          </label>
+          <label class="field">Rotation° <input type="number" id="eRot" step="15"></label>
+        </div>
+        <div data-for="template image" class="field">Opacity <input type="range" id="eOpacity" min="0.05" max="1" step="0.05"></div>
+        <div data-for="template" class="row">
+          <label class="field">Shape <select id="eShape"></select></label>
+          <label class="field">Size (ft) <input type="number" id="eSize" min="5" step="5"></label>
+        </div>
+        <div data-for="template light" class="field">Color <input type="color" id="eColor"></div>
+        <div data-for="image" class="row">
+          <label class="field">Width (squares) <input type="number" id="eWidth" min="0.25" step="0.25"></label>
+          <label class="field">Blend
+            <select id="eBlend">
+              <option value="source-over">Normal</option>
+              <option value="screen">Screen (glow)</option>
+              <option value="lighter">Add (bright)</option>
+              <option value="multiply">Multiply (shadow)</option>
+              <option value="overlay">Overlay</option>
+            </select>
+          </label>
+        </div>
+        <div data-for="light" class="row">
+          <label class="field">Bright (ft) <input type="number" id="eBright" min="0" step="5"></label>
+          <label class="field">Dim (ft) <input type="number" id="eDim" min="0" step="5"></label>
+        </div>
+        <label data-for="light" class="check"><input type="checkbox" id="eFlicker"> Flicker</label>
+        <label class="check"><input type="checkbox" id="eHidden"> Hidden from players</label>
+        <label class="check" title="Locked effects can't be clicked on the map (select them from this list)"><input type="checkbox" id="eLocked"> Locked</label>
+        <div class="row">
+          <button id="eDuplicate">Duplicate</button>
+          <button id="eDelete" class="danger">Delete</button>
+        </div>
+        <p class="muted small">On the map: Alt+wheel resizes, Shift+wheel rotates the selection.</p>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Walls &amp; vision</summary>
+      <label class="check" title="Players only see what their PC tokens can see, like Foundry token vision"><input type="checkbox" id="visionEnabled"> Dynamic vision (line of sight)</label>
+      <label class="check" title="Areas the PCs have seen stay visible (dimmed) after they leave"><input type="checkbox" id="visionExplore"> Remember explored areas</label>
+      <label class="check"><input type="checkbox" id="showWalls" checked> Show walls on GM screen</label>
+      <p class="muted small" id="wallInfo"></p>
+      <div class="row">
+        <button id="wallToggleDoor" title="Turn the selected wall into a door / back into a wall">Door ⇄ wall</button>
+        <button id="wallClear" class="danger">Clear walls</button>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Fog of war</summary>
+      <label class="check"><input type="checkbox" id="fogEnabled" checked> Fog enabled</label>
+      <label class="field">Brush size <input type="range" id="brushSize" min="10" max="400" value="80"></label>
+      <label class="check" id="brushSnapLabel"><input type="checkbox" id="brushSnap"> Brush &amp; boxes reveal whole grid squares</label>
+      <label class="field">GM fog opacity <input type="range" id="fogAlpha" min="0" max="0.9" step="0.05" value="0.5"></label>
+      <div class="row">
+        <button id="revealAll">Reveal all</button>
+        <button id="hideAll">Hide all</button>
+        <button id="fogUndo" title="Ctrl+Z">Undo</button>
+      </div>
+    </details>
+
+    <details>
+      <summary>Grid</summary>
+      <label class="field">Grid type
+        <select id="gridType">
+          <option value="square">Square</option>
+          <option value="hexRows">Hex — rows (pointy top)</option>
+          <option value="hexCols">Hex — columns (flat top)</option>
+        </select>
+      </label>
+      <label class="field" id="gridSizeLabel">Square size (map px) <input type="number" id="gridSize" min="5" step="0.5"></label>
+      <div class="row">
+        <label class="field">Offset X <input type="number" id="gridOx" step="0.5"></label>
+        <label class="field">Offset Y <input type="number" id="gridOy" step="0.5"></label>
+      </div>
+      <p class="muted small" id="gridOffsetHint" hidden>For hex grids the offset is the centre of one hex.</p>
+      <div class="row">
+        <label class="field">Color <input type="color" id="gridColor"></label>
+        <label class="field">Opacity <input type="range" id="gridOpacity" min="0" max="1" step="0.05"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="gridShowGM"> Show grid to GM</label>
+      <label class="check"><input type="checkbox" id="gridShowPlayer"> Show grid to players</label>
+      <div class="row">
+        <label class="field">Feet / square <input type="number" id="gridFeet" min="1" step="1"></label>
+        <label class="field" id="gridDiagonalWrap">Diagonals
+          <select id="gridDiagonal">
+            <option value="5e">5 ft each (D&amp;D 5e)</option>
+            <option value="pf">5-10-5 (Pathfinder)</option>
+            <option value="euclid">True distance</option>
+          </select>
+        </label>
+      </div>
+    </details>
+  </aside>
+
+  <script type="module" src="js/gm.js"></script>
+</body>
+</html>

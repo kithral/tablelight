@@ -1,0 +1,157 @@
+// Electron shell: one GM window, one player window, and a message relay between them.
+const { app, BrowserWindow, ipcMain, protocol, net, screen, dialog } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const { pathToFileURL } = require('node:url');
+
+const SRC = path.join(__dirname, '..', 'src');
+
+// Serve src/ over app:// so ES modules, fetch and IndexedDB behave like a normal web origin.
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+let gmWin = null;
+let playerWin = null;
+
+function preferredPlayerDisplay(displayId) {
+  const displays = screen.getAllDisplays();
+  if (displayId != null) {
+    const d = displays.find((x) => x.id === displayId);
+    if (d) return d;
+  }
+  const primary = screen.getPrimaryDisplay();
+  return displays.find((d) => d.id !== primary.id) || primary;
+}
+
+function placeOnDisplay(win, display) {
+  const isExternal = display.id !== screen.getPrimaryDisplay().id;
+  win.setFullScreen(false);
+  win.setBounds(display.bounds);
+  // Only go fullscreen automatically on a second display; on a single
+  // screen the GM still needs to reach their own window.
+  if (isExternal) setTimeout(() => win.setFullScreen(true), 150);
+}
+
+function createGmWindow() {
+  gmWin = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    title: 'Tabletop Map — GM',
+    backgroundColor: '#15171c',
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  gmWin.loadURL('app://local/gm.html');
+  gmWin.on('closed', () => {
+    gmWin = null;
+    if (playerWin) playerWin.close();
+  });
+}
+
+function openPlayerWindow(displayId) {
+  const display = preferredPlayerDisplay(displayId);
+  if (playerWin) {
+    placeOnDisplay(playerWin, display);
+    playerWin.focus();
+    return;
+  }
+  playerWin = new BrowserWindow({
+    ...display.bounds,
+    title: 'Tabletop Map — Players',
+    backgroundColor: '#000000',
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  playerWin.loadURL('app://local/player.html');
+  playerWin.once('ready-to-show', () => placeOnDisplay(playerWin, display));
+  playerWin.webContents.once('did-finish-load', () => placeOnDisplay(playerWin, display));
+  playerWin.on('closed', () => {
+    playerWin = null;
+    gmWin?.webContents.send('relay', { t: 'player-closed' });
+  });
+}
+
+function listDisplays() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, i) => ({
+    id: d.id,
+    label: `${d.label || 'Display ' + (i + 1)} (${d.size.width}×${d.size.height})${d.id === primaryId ? ' — primary' : ''}`,
+    primary: d.id === primaryId,
+  }));
+}
+
+/* ---------- Foundry VTT data folder access (read-only, for scene import) ---------- */
+
+const FOUNDRY_DIRS = [
+  path.join(os.homedir(), '.local/share/FoundryVTT/Data'),
+  path.join(os.homedir(), 'foundrydata/Data'),
+  path.join(os.homedir(), 'FoundryVTT/Data'),
+  path.join(os.homedir(), '.var/app/net.foundryvtt.FoundryVTT/data/FoundryVTT/Data'),
+];
+const MIME = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.avif': 'image/avif', '.svg': 'image/svg+xml', '.webm': 'video/webm', '.mp4': 'video/mp4', '.m4v': 'video/mp4',
+};
+
+async function readFoundryFile(src, customDir) {
+  if (typeof src !== 'string' || /^[a-z]+:/i.test(src)) return null; // URLs are not resolved
+  const rel = decodeURIComponent(src.split(/[?#]/)[0]).replace(/^\/+/, '');
+  const mime = MIME[path.extname(rel).toLowerCase()];
+  if (!mime) return null;
+  for (const base of [customDir, ...FOUNDRY_DIRS].filter(Boolean)) {
+    const file = path.normalize(path.join(base, rel));
+    if (!file.startsWith(path.normalize(base) + path.sep)) continue;
+    try {
+      const buf = await fs.readFile(file);
+      return { mime, bytes: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    } catch { /* try next folder */ }
+  }
+  return null;
+}
+
+async function findFoundryDir() {
+  for (const d of FOUNDRY_DIRS) {
+    try { if ((await fs.stat(d)).isDirectory()) return d; } catch { /* missing */ }
+  }
+  return null;
+}
+
+app.whenReady().then(() => {
+  protocol.handle('app', (req) => {
+    const { pathname } = new URL(req.url);
+    const file = path.normalize(path.join(SRC, decodeURIComponent(pathname)));
+    if (!file.startsWith(SRC + path.sep)) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+
+  // Relay messages between the two windows.
+  ipcMain.on('relay', (e, msg) => {
+    const target = gmWin && e.sender === gmWin.webContents ? playerWin : gmWin;
+    if (target && !target.isDestroyed()) target.webContents.send('relay', msg);
+  });
+  ipcMain.handle('open-player', (_e, displayId) => openPlayerWindow(displayId));
+  ipcMain.handle('close-player', () => playerWin?.close());
+  ipcMain.handle('list-displays', () => listDisplays());
+  ipcMain.handle('foundry-read', (_e, src, dir) => readFoundryFile(src, dir));
+  ipcMain.handle('foundry-dir', () => findFoundryDir());
+  ipcMain.handle('choose-dir', async (e) => {
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: 'Choose your Foundry VTT "Data" folder', properties: ['openDirectory'],
+    });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('toggle-fullscreen', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win) win.setFullScreen(!win.isFullScreen());
+  });
+
+  const notifyDisplays = () => gmWin?.webContents.send('displays-changed', listDisplays());
+  screen.on('display-added', notifyDisplays);
+  screen.on('display-removed', notifyDisplays);
+
+  createGmWindow();
+});
+
+app.on('window-all-closed', () => app.quit());
