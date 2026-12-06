@@ -1,5 +1,5 @@
 // Shared scene model + rendering used by both the GM and the player view.
-import { canSee, fillRegions, visionSources, visibilityPolygon, cachedPolygon, tracePolygon, wallSide } from './vision.js';
+import { canSee, fillRegions, visionSources, hasVision, visibilityPolygon, cachedPolygon, tracePolygon, wallSide } from './vision.js';
 
 export const FOG_MAX = 2048; // longest side of the fog mask, in mask pixels
 
@@ -823,11 +823,13 @@ function collectLights(scene, time, steady = false) {
     if (!l || !l.dim) return;
     let f = 1;
     if (l.flicker && !steady) f = 1 + 0.045 * Math.sin(time * 0.009 + seed) + 0.03 * Math.sin(time * 0.023 + seed * 2.3);
-    const dim = ftToPx(scene.grid, Math.max(l.dim, l.bright)) * f;
-    out.push({ x, y, dim, bright: ftToPx(scene.grid, l.bright) * f, color: l.color || '#ffffff' });
+    const base = ftToPx(scene.grid, Math.max(l.dim, l.bright)); // steady radius: shadow shapes are cached on it
+    out.push({ x, y, base, dim: base * f, bright: ftToPx(scene.grid, l.bright) * f, color: l.color || '#ffffff' });
   };
   scene.effects.forEach((e, i) => e.type === 'light' && !(steady && e.hidden) && add(e.x, e.y, e, i * 7.1));
-  scene.tokens.forEach((t, i) => t.light && !(steady && t.hidden) && add(t.x, t.y, LIGHT_PRESETS[t.light], i * 3.7 + 1));
+  // a hidden token's light counts for party vision only if it is one of the party's eyes (a seer)
+  scene.tokens.forEach((t, i) => t.light && !(steady && t.hidden && !hasVision(t)) && add(t.x, t.y, LIGHT_PRESETS[t.light], i * 3.7 + 1));
+  (scene.seers || []).forEach((t, i) => t.light && add(t.x, t.y, LIGHT_PRESETS[t.light], i * 5.3 + 2));
   return out;
 }
 
@@ -885,8 +887,9 @@ function drawLighting(ctx, scene, camera, w, h, dpr, gm, time) {
   for (const L of lights) {
     l.save();
     if (scene.walls.length) {
-      const poly = cachedPolygon(`l:${L.x.toFixed(1)},${L.y.toFixed(1)},${Math.round(L.dim)}:${scene.wallsRev || 0}`,
-        () => visibilityPolygon(L.x, L.y, scene.walls, bounds, L.dim * 1.1, 'light'));
+      // keyed on the steady radius so flickering doesn't recompute the shadows every frame (flicker < 10%)
+      const poly = cachedPolygon(`l:${L.x.toFixed(1)},${L.y.toFixed(1)},${Math.round(L.base)}:${scene.wallsRev || 0}`,
+        () => visibilityPolygon(L.x, L.y, scene.walls, bounds, L.base * 1.1, 'light'));
       l.beginPath();
       tracePolygon(l, poly);
       l.clip();

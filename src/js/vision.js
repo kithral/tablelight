@@ -39,32 +39,117 @@ export function visibilityPolygon(ox, oy, walls, bounds, radius = Infinity, mode
   }
   segs.push([x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]);
 
+  // Rays at every wall end (once per shared corner) and just either side of it.
   const angles = [];
   // With a radius, also cast evenly spaced rays so the result follows the circle's edge.
   if (radius !== Infinity) for (let i = 0; i < CIRCLE_RAYS; i++) angles.push(-Math.PI + (i / CIRCLE_RAYS) * 2 * Math.PI);
+  const seen = new Set();
   for (const s of segs) {
-    for (const [px, py] of [[s[0], s[1]], [s[2], s[3]]]) {
+    for (let k = 0; k < 4; k += 2) {
+      const px = s[k], py = s[k + 1];
+      const key = `${Math.round(px * 4)},${Math.round(py * 4)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const a = Math.atan2(py - oy, px - ox);
       angles.push(a - 1e-5, a, a + 1e-5);
     }
   }
   angles.sort((a, b) => a - b);
 
+  const cast = segs.length > 64 ? gridCaster(segs, ox, oy, x, y, w, h) : null;
   const pts = [];
   let lastA = null;
   for (const a of angles) {
     if (lastA !== null && a - lastA < 1e-9) continue;
     lastA = a;
     const dx = Math.cos(a), dy = Math.sin(a);
-    let best = Infinity;
-    for (const s of segs) {
-      const t = raySegment(ox, oy, dx, dy, s);
-      if (t < best) best = t;
+    let best;
+    if (cast) best = cast(dx, dy, radius);
+    else {
+      best = Infinity;
+      for (const s of segs) {
+        const t = raySegment(ox, oy, dx, dy, s);
+        if (t < best) best = t;
+      }
     }
     best = Math.min(best, radius);
     if (best < Infinity) pts.push(ox + dx * best, oy + dy * best);
   }
   return pts;
+}
+
+// Uniform grid over the segments, so each ray only tests the walls in the cells it passes through
+// (Amanatides & Woo traversal) and stops at the first cell that holds a hit.
+// Hundreds of times fewer tests than every ray against every wall on big Foundry maps.
+function gridCaster(segs, ox, oy, bx, by, bw, bh) {
+  if (ox < bx || oy < by || ox > bx + bw || oy > by + bh || !(bw > 0 && bh > 0)) return null;
+  const n = Math.max(8, Math.min(128, Math.ceil(Math.sqrt(segs.length) * 2)));
+  const cs = Math.max(bw, bh) / n;
+  const nx = Math.ceil(bw / cs) + 1, ny = Math.ceil(bh / cs) + 1;
+  const cells = new Array(nx * ny);
+  const cellOf = (v, o, m) => Math.max(0, Math.min(m - 1, Math.floor((v - o) / cs)));
+  segs.forEach((s, i) => {
+    // cells along the segment (sampled at a third of a cell, plus both ends' neighbours by bbox for short ones)
+    const len = Math.hypot(s[2] - s[0], s[3] - s[1]);
+    const steps = Math.max(1, Math.ceil((len / cs) * 3));
+    let last = -1;
+    for (let k = 0; k <= steps; k++) {
+      const px = s[0] + ((s[2] - s[0]) * k) / steps, py = s[1] + ((s[3] - s[1]) * k) / steps;
+      const cx = cellOf(px, bx, nx), cy = cellOf(py, by, ny);
+      // the segment may clip a neighbouring corner between samples: add the 3×3 block's edge cells it can touch
+      for (let ix = cx - 1; ix <= cx + 1; ix++) {
+        for (let iy = cy - 1; iy <= cy + 1; iy++) {
+          if (ix < 0 || iy < 0 || ix >= nx || iy >= ny) continue;
+          const c = iy * nx + ix;
+          if (c === last) continue;
+          if (!segTouchesCell(s, bx + ix * cs, by + iy * cs, cs)) continue;
+          (cells[c] ||= []).includes(i) || cells[c].push(i);
+        }
+      }
+      last = cy * nx + cx;
+    }
+  });
+  const stamp = new Int32Array(segs.length);
+  let ray = 0;
+  const sx0 = cellOf(ox, bx, nx), sy0 = cellOf(oy, by, ny);
+  return (dx, dy, radius) => {
+    ray++;
+    let cx = sx0, cy = sy0;
+    const stepX = dx > 0 ? 1 : -1, stepY = dy > 0 ? 1 : -1;
+    const tdx = dx ? cs / Math.abs(dx) : Infinity, tdy = dy ? cs / Math.abs(dy) : Infinity;
+    let tmx = dx ? ((bx + (cx + (dx > 0 ? 1 : 0)) * cs) - ox) / dx : Infinity;
+    let tmy = dy ? ((by + (cy + (dy > 0 ? 1 : 0)) * cs) - oy) / dy : Infinity;
+    let best = Infinity;
+    for (;;) {
+      const list = cells[cy * nx + cx];
+      if (list) {
+        for (const i of list) {
+          if (stamp[i] === ray) continue;
+          stamp[i] = ray;
+          const t = raySegment(ox, oy, dx, dy, segs[i]);
+          if (t < best) best = t;
+        }
+      }
+      const exit = Math.min(tmx, tmy);
+      if (best <= exit || exit > radius) return best;
+      if (tmx < tmy) { cx += stepX; tmx += tdx; } else { cy += stepY; tmy += tdy; }
+      if (cx < 0 || cy < 0 || cx >= nx || cy >= ny) return best;
+    }
+  };
+}
+
+// Does the segment pass through the square cell (x, y, size)? (Liang-Barsky clip)
+function segTouchesCell(s, x, y, size) {
+  const e = size * 1e-3;
+  let t0 = 0, t1 = 1;
+  const dx = s[2] - s[0], dy = s[3] - s[1];
+  for (const [p, q] of [[-dx, s[0] - (x - e)], [dx, x + size + e - s[0]], [-dy, s[1] - (y - e)], [dy, y + size + e - s[1]]]) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+    else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return true;
 }
 
 const CIRCLE_RAYS = 72;
@@ -101,9 +186,11 @@ export function tracePolygon(ctx, p) {
   ctx.closePath();
 }
 
-// Tokens that "see" for the players: visible PCs, or anything flagged as a vision source.
-export const visionSources = (scene) =>
-  scene.tokens.filter((t) => !t.hidden && (t.vision ?? t.kind === 'pc'));
+// Party vision: every token with vision, hidden ones too (e.g. a hidden marker the GM moves with the party
+// when the players use minis). The player display gets those it can't show as `scene.seers` (position and
+// vision only), never the tokens themselves.
+export const hasVision = (t) => t.vision ?? t.kind === 'pc';
+export const visionSources = (scene) => [...scene.tokens.filter(hasVision), ...(scene.seers || [])];
 
 // Cache keyed by position + wall revision (+ radius) so repeated frames don't recompute.
 const cache = new Map();
@@ -122,18 +209,35 @@ export function canSee(regions, x, y) {
 }
 
 // Draw the visible part of each region: clip to all its polygons but the last, then fill that one.
+// Regions that share their clip polygons (e.g. one PC's line of sight with each of 30 lit areas) are drawn
+// with one clip and one fill of all their last polygons together: visibility polygons all wind the same
+// way, so the nonzero fill is their union.
 export function fillRegions(ctx, regions) {
+  const groups = new Map(); // first polygon (by identity) -> regions; regions of one polygon go to null
   for (const r of regions) {
     if (r.some((p) => p.length < 6)) continue;
-    ctx.save();
-    for (const p of r.slice(0, -1)) {
+    const k = r.length > 1 ? r[0] : null;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  for (const [first, rs] of groups) {
+    // the clip must be the same for the whole group: anything beyond [first, last] is drawn on its own
+    const simple = rs.filter((r) => r.length <= 2), rest = rs.filter((r) => r.length > 2);
+    if (simple.length) {
+      ctx.save();
+      if (first) { ctx.beginPath(); tracePolygon(ctx, first); ctx.clip(); }
       ctx.beginPath();
-      tracePolygon(ctx, p);
-      ctx.clip();
+      for (const r of simple) tracePolygon(ctx, r.at(-1));
+      ctx.fill();
+      ctx.restore();
     }
-    ctx.beginPath();
-    tracePolygon(ctx, r.at(-1));
-    ctx.fill();
-    ctx.restore();
+    for (const r of rest) {
+      ctx.save();
+      for (const p of r.slice(0, -1)) { ctx.beginPath(); tracePolygon(ctx, p); ctx.clip(); }
+      ctx.beginPath();
+      tracePolygon(ctx, r.at(-1));
+      ctx.fill();
+      ctx.restore();
+    }
   }
 }

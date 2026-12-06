@@ -83,6 +83,7 @@
       <summary>Map</summary>
       <label class="btn block">Load map (image / video / .dd2vtt)…<input type="file" id="mapFile" accept="image/*,video/webm,video/mp4,.dd2vtt,.uvtt,.df2vtt" hidden></label>
       <label class="btn block" title="In Foundry: right-click a scene → Export Data. Select that .json, plus the map image if it isn't in your Foundry Data folder.">Import Foundry scene…<input type="file" id="foundryFile" accept=".json,image/*,video/*" multiple hidden></label>
+      <label class="check" title="Untick to bring in only the map, walls, doors, lights and tiles (e.g. when you use minis)"><input type="checkbox" id="foundryTokens"> Import tokens from Foundry scenes</label>
       <p class="muted small" id="foundryDirInfo"></p>
       <p class="muted" id="mapInfo">No map loaded.</p>
     </details>
@@ -99,6 +100,7 @@
         <button id="viewRotate" title="Rotate 90° — for a TV lying flat on the table">⟳ 90°</button>
       </div>
       <label class="check"><input type="checkbox" id="followGm"> Players follow my view</label>
+      <label class="check" title="Untick when the players use minis on the screen: no tokens are shown to them. Tokens with “Has vision”, even hidden ones, still reveal the map in Auto fog."><input type="checkbox" id="playerTokens"> Show tokens on the player screen</label>
       <label class="check" title="Until the TV is connected: act as if it were, using the screen size and resolution below. The player window shows a scaled-down copy of the TV picture."><input type="checkbox" id="simulateTv"> Simulate the TV (until it's connected)</label>
       <label class="field">Player screen size from
         <select id="screenMethod">
@@ -167,7 +169,7 @@
         <label class="field">Carries light <select id="tLight"></select></label>
         <label class="check"><input type="checkbox" id="tHidden"> Hidden from players</label>
         <label class="check"><input type="checkbox" id="tShowName"> Show name to players</label>
-        <label class="check" title="With Auto fog, the players see what this token sees"><input type="checkbox" id="tVision"> Has vision (PC)</label>
+        <label class="check" title="With Auto fog, the players see what this token sees"><input type="checkbox" id="tVision"> Has vision (PC; also when hidden)</label>
         <label class="field" title="With Auto fog in darkness: how far this token sees without light (darkvision). 0 = only lit areas.">Sees in darkness (ft) <input type="number" id="tVisionRange" min="0" step="5"></label>
         <label class="check"><input type="checkbox" id="tCondition"> Condition marker</label>
         <div class="row">

@@ -129,6 +129,7 @@ async function handle(msg) {
     case 'objects':
       if (!scene) break;
       setTokens(msg.tokens);
+      scene.seers = msg.seers || [];
       scene.effects = msg.effects;
       break;
     case 'patch':

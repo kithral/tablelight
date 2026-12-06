@@ -24,6 +24,7 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
   Imports the grid size, walls, doors and light sources.
 - **Foundry VTT scenes**: in Foundry, right-click a scene → *Export Data*, then use **Import Foundry scene…**.
   Brings in the walls (including windows, one-way walls and secret doors), doors, lights, tiles (overhead tiles become roofs), tokens, grid, darkness and token-vision setting.
+  Untick **Import tokens from Foundry scenes** to bring in just the map and its walls, doors, lights and tiles.
   Images are read from your Foundry `Data` folder (auto-detected, or set it via *Change…*). Otherwise select
   the .json together with its image files, or drop them on the window all at once.
 
@@ -102,6 +103,9 @@ Choose the mode in the *Fog of war* panel:
     60 ft, 0 for no darkvision), plus any lit area it can see: lights, torches carried by tokens, lit rooms
     across a dark hall. Within that range the darkness is lifted to dim light on the player screen.
   - The brushes still work in Auto, for revealing extra areas by hand.
+  - **Hidden tokens with vision see too.** Playing with minis? Add one PC token, tick *Hidden from players*,
+    and move it with the party: the map is revealed around it, but the players never see the token. (Their
+    screen only gets its position and vision range.) Untick *Has vision* on a token to stop it revealing.
 
 ### Walls, doors & vision
 - Draw **walls** (W) and **doors** (D). Points snap to half-squares and existing wall ends (Shift for free placement).
@@ -127,6 +131,8 @@ Choose the mode in the *Fog of war* panel:
   keys to move it one square (Shift: five). The wheel zooms it unless squares are locked.
   The player screen glides to the new position instead of jumping.
 - **Fit map** / **Match my view** / **Players follow my view**.
+- **Show tokens on the player screen**: untick when the players use minis on the screen. No tokens are shown
+  to them; tokens with *Has vision* (hidden ones too) still reveal the map in Auto fog.
 - **⟳ 90°**: rotate for a screen lying flat on the table.
 - **Blackout** (B): blank the player screen instantly.
 

@@ -4,7 +4,7 @@ import {
   defaultCover, snapToken, cellCenter, tokenRadius, decodeMedia, mediaSize, disposeMedia, sceneAnimates,
   hitEffect, effectArea, drawArea, doorAt, wallColor, sightRegions, tokenVisionFt, DEFAULT_VISION_FT, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
 } from './board.js';
-import { distToSegment } from './vision.js';
+import { distToSegment, hasVision } from './vision.js';
 import { createTransport } from './transport.js';
 import { REVEAL_ANIMS } from './cover.js';
 import { parseUvtt, parseFoundryScene, isUvttName } from './importers.js';
@@ -58,7 +58,16 @@ const selEffects = () => scene.effects.filter((e) => sel.has(e.id));
 
 /* ---------- Sync to player ---------- */
 
-const visibleTokens = () => scene.tokens.filter((t) => !t.hidden);
+// "Show tokens on the player screen" off = the players use minis: no tokens on the TV, but vision still works.
+const playersSeeTokens = () => pref('playerTokens', true);
+const visibleTokens = () => (playersSeeTokens() ? scene.tokens.filter((t) => !t.hidden) : []);
+// The party's eyes the player display doesn't get as tokens (hidden, or minis mode): position and vision only.
+const playerSeers = () => {
+  const shown = new Set(visibleTokens().map((t) => t.id));
+  return scene.tokens.filter((t) => hasVision(t) && !shown.has(t.id))
+    .map((t) => ({ id: t.id, x: t.x, y: t.y, size: t.size, kind: 'pc', vision: true, visionRange: t.visionRange, light: t.light }));
+};
+const objectsMsg = () => ({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects(), seers: playerSeers() });
 const visibleEffects = () => scene.effects.filter((e) => !e.hidden);
 
 function playerAssetIds() {
@@ -80,7 +89,7 @@ function assetPayload(ids) {
 }
 
 function playerScene() {
-  return { ...structuredClone(scene), tokens: visibleTokens(), effects: visibleEffects(), cover: coverPayload() };
+  return { ...structuredClone(scene), tokens: visibleTokens(), seers: playerSeers(), effects: visibleEffects(), cover: coverPayload() };
 }
 
 async function sendFull() {
@@ -101,7 +110,7 @@ function sendObjects() {
   if (!playerConnected) return;
   const missing = [...playerAssetIds()].filter((id) => !sentAssets.has(id));
   if (missing.length) net.send({ t: 'assets', assets: assetPayload(missing) });
-  net.send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+  net.send(objectsMsg());
 }
 
 const send = (msg) => playerConnected && net.send(msg);
@@ -335,7 +344,7 @@ async function importFoundry(files) {
       opacity: t.opacity, blend: 'source-over', layer: t.layer, hidden: t.hidden, locked: true,
     });
   }
-  for (const t of data.tokens) {
+  for (const t of $('foundryTokens').checked ? data.tokens : []) {
     const assetId = t.asset ? (await addAssetData(t.asset).catch(() => null))?.id : null;
     scene.tokens.push(newToken({ ...t, assetId, x: t.x, y: t.y }));
   }
@@ -343,7 +352,8 @@ async function importFoundry(files) {
   syncUi();
   await sendFull();
   await saveNow();
-  const notes = [`Imported “${data.name}”: ${data.walls.length} walls, ${data.lights.length} lights, ${data.tiles.length} tiles, ${data.tokens.length} tokens.`, ...data.warnings];
+  const tokenNote = $('foundryTokens').checked ? `${data.tokens.length} tokens` : `tokens skipped (${data.tokens.length})`;
+  const notes = [`Imported “${data.name}”: ${data.walls.length} walls, ${data.lights.length} lights, ${data.tiles.length} tiles, ${tokenNote}.`, ...data.warnings];
   flashHint(notes.join(' '), 9000);
 }
 
@@ -949,6 +959,14 @@ $('libSearch').oninput = renderLibrary;
 $('libSource').onchange = renderLibrary;
 $('libVariant').onchange = (e) => { const m = library.find((x) => x.id === e.target.value); if (m) chooseLibItem(m); };
 $('snapEffects').checked = snapEffectsOn();
+$('foundryTokens').checked = pref('foundryTokens', true);
+$('foundryTokens').onchange = (e) => setPref('foundryTokens', e.target.checked);
+$('playerTokens').checked = playersSeeTokens();
+$('playerTokens').onchange = (e) => {
+  setPref('playerTokens', e.target.checked);
+  sendObjects();
+  flashHint(e.target.checked ? 'Players see the visible tokens again.' : 'Minis mode: no tokens on the player screen. Tokens with “Has vision” (hidden ones too) still reveal the map.', 6000);
+};
 $('snapEffects').onchange = (e) => setPref('snapEffects', e.target.checked);
 $('libPlace').onclick = () => { const it = library.find((x) => x.id === libSel); if (it) armLibrary(it); };
 $('libDelete').onclick = async () => {
@@ -1734,7 +1752,7 @@ canvas.addEventListener('pointermove', (e) => {
       drag.moved = true;
       const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
       for (const it of drag.items) { it.o.x = it.x + dx; it.o.y = it.y + dy; }
-      send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+      send(objectsMsg());
       if (scene.vision.enabled) updateExploration(true);
       break;
     }
@@ -1775,7 +1793,7 @@ canvas.addEventListener('pointermove', (e) => {
       const cells = Math.max(1, Math.round(dist / scene.grid.size));
       eff.size = (eff.shape === 'square' ? cells * 2 : cells) * scene.grid.feetPerCell;
       eff.rot = Math.round((Math.atan2(p.y - eff.y, p.x - eff.x) * 180) / Math.PI);
-      send({ t: 'objects', tokens: visibleTokens(), effects: visibleEffects() });
+      send(objectsMsg());
       break;
     }
     case 'view':
@@ -2188,7 +2206,7 @@ $('fogMode').onchange = (e) => {
   syncFogUi();
   if (mode === 'auto') {
     updateExploration();
-    if (!visibleTokens().some((t) => t.vision ?? t.kind === 'pc')) flashHint('Players now see only what visible PC tokens can see. Add a PC token to reveal anything.', 6000);
+    if (!scene.tokens.some(hasVision)) flashHint('Players now see only what tokens with “Has vision” can see (hidden ones too). Add one to reveal anything.', 6000);
   }
   changed();
 };
