@@ -2,21 +2,26 @@
 
 const DB_NAME = 'tabletop-map';
 const STORE = 'scenes';
+const LIBRARY = 'library'; // effects library, shared by every scene (DB version 2)
 
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
+    const req = indexedDB.open(DB_NAME, 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' });
+      if (!db.objectStoreNames.contains(LIBRARY)) db.createObjectStore(LIBRARY, { keyPath: 'id' });
+    };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function tx(mode, fn) {
+async function tx(mode, fn, store = STORE) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(STORE, mode);
-    const result = fn(t.objectStore(STORE));
+    const t = db.transaction(store, mode);
+    const result = fn(t.objectStore(store));
     t.oncomplete = () => resolve(result.result);
     t.onerror = () => reject(t.error);
   });
@@ -66,6 +71,37 @@ export function usedAssetIds(scene) {
   for (const e of scene.effects || []) if (e.assetId) ids.add(e.assetId);
   if (scene.cover?.assetId) ids.add(scene.cover.assetId);
   return ids;
+}
+
+/* ---------- Effects library ---------- */
+
+// record: { id, name, category, mime, blob, thumb (data URL), added,
+//           defaults: { size (grid squares wide), blend, layer, opacity } }
+export async function listLibrary() {
+  const all = await tx('readonly', (s) => s.getAll(), LIBRARY);
+  return all.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));
+}
+export const putLibraryItem = (rec) => tx('readwrite', (s) => s.put(rec), LIBRARY);
+export const deleteLibraryItem = (id) => tx('readwrite', (s) => s.delete(id), LIBRARY);
+
+export async function exportLibrary(items) {
+  const data = {
+    format: 'tablelight-library',
+    version: 1,
+    items: await Promise.all(items.map(async ({ blob, ...rest }) => ({ ...rest, data: b64(await blob.arrayBuffer()) }))),
+  };
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'effects-library.tlib.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+export async function importLibraryFile(file) {
+  const data = JSON.parse(await file.text());
+  if (data.format !== 'tablelight-library') throw new Error('Not a Tablelight effects library file');
+  return data.items.map(({ data: d, ...rest }) => ({ ...rest, blob: new Blob([unb64(d)], { type: rest.mime }) }));
 }
 
 /* ---------- File export / import ---------- */

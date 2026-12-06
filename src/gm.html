@@ -245,9 +245,59 @@
         <label class="check" title="Locked effects can't be clicked on the map (select them from this list)"><input type="checkbox" id="eLocked"> Locked</label>
         <div class="row">
           <button id="eDuplicate">Duplicate</button>
+          <button id="eToLibrary" title="Save this image/video effect to the effects library with its size, blend, layer and opacity">To library</button>
           <button id="eDelete" class="danger">Delete</button>
         </div>
         <p class="muted small">On the map: Alt+wheel resizes, Shift+wheel rotates the selection.</p>
+      </div>
+    </details>
+
+    <details open>
+      <summary>Effects library</summary>
+      <p class="muted small">Your own effects for every scene. Click one, then click the map to place it (Shift-click places more); or drag it onto the map.</p>
+      <div class="row">
+        <label class="btn" title="Add images, animated GIFs or videos (.webm with transparency works best) to the library">+ Add files…<input type="file" id="libFiles" accept="image/*,video/webm,video/mp4" multiple hidden></label>
+        <label class="btn" title="Add every image and video in a folder (e.g. an effects pack); subfolder names become categories">+ Add folder…<input type="file" id="libFolder" webkitdirectory multiple hidden></label>
+      </div>
+      <input type="search" id="libSearch" placeholder="Search name or category…" style="width: 100%">
+      <div id="libGrid" class="lib-grid"></div>
+      <p class="muted small" id="libEmpty">The library is empty. Add files, or select an effect on the map and click “To library”.</p>
+      <div id="libEditor" hidden>
+        <div class="row">
+          <label class="field">Name <input type="text" id="libName"></label>
+          <label class="field" title="Group effects, e.g. Fire, Magic, Weather">Category <input type="text" id="libCategory" list="libCategories" placeholder="e.g. Fire"></label>
+          <datalist id="libCategories"></datalist>
+        </div>
+        <div class="row">
+          <label class="field" title="Width when placed, in grid squares">Size (squares) <input type="number" id="libSize" min="0.25" max="100" step="0.25"></label>
+          <label class="field">Opacity <input type="range" id="libOpacity" min="0.05" max="1" step="0.05"></label>
+        </div>
+        <div class="row">
+          <label class="field">Layer
+            <select id="libLayer">
+              <option value="below">Below tokens</option>
+              <option value="above">Above tokens</option>
+              <option value="roof">Roof</option>
+            </select>
+          </label>
+          <label class="field">Blend
+            <select id="libBlend">
+              <option value="source-over">Normal</option>
+              <option value="screen">Screen (glow)</option>
+              <option value="lighter">Add (bright)</option>
+              <option value="multiply">Multiply (shadow)</option>
+              <option value="overlay">Overlay</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="libPlace">Place on map</button>
+          <button id="libDelete" class="danger">Remove from library</button>
+        </div>
+      </div>
+      <div class="row">
+        <button id="libExport" title="Save the whole library to one file, e.g. to move it to the table computer">Export library…</button>
+        <label class="btn" title="Add the effects from a library file">Import library…<input type="file" id="libImport" accept=".json,application/json" hidden></label>
       </div>
     </details>
 

@@ -443,6 +443,207 @@ async function addEffectsFromFiles(files, at) {
   objectsChanged();
 }
 
+/* ---------- Effects library ---------- */
+
+let library = []; // records from storage.listLibrary()
+let libSel = null; // id of the library item shown in the editor
+let libArmed = null; // { item, media } while placing with a click
+const libMedia = new Map(); // library id -> decoded media, for the placement preview
+
+const guessBlend = (name) => (/fire|glow|light|magic|spark|flame|portal|aura|lightning/i.test(name) ? 'screen' : 'source-over');
+const tidyName = (file) => file.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+// Small square thumbnail (data URL) of an image or a frame from a third of the way into a video.
+async function makeThumb(media) {
+  if (media instanceof HTMLVideoElement) {
+    media.pause();
+    if (media.duration > 0) {
+      media.currentTime = media.duration / 3;
+      await new Promise((r) => { media.onseeked = r; setTimeout(r, 1500); });
+    }
+  }
+  const { w, h } = mediaSize(media);
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const k = Math.min(128 / w, 128 / h);
+  c.getContext('2d').drawImage(media, (128 - w * k) / 2, (128 - h * k) / 2, w * k, h * k);
+  return c.toDataURL('image/webp', 0.8);
+}
+
+async function addToLibrary({ name, mime, bytes, defaults, category = '' }) {
+  const media = await decodeMedia({ mime, bytes });
+  const rec = {
+    id: uid(), name, category, mime, blob: new Blob([bytes], { type: mime }),
+    thumb: await makeThumb(media), added: Date.now(),
+    defaults: { size: 3, blend: guessBlend(name), layer: 'below', opacity: 1, ...defaults },
+  };
+  disposeMedia(media);
+  await store.putLibraryItem(rec);
+  return rec;
+}
+
+// Add image/video files; with a folder, the subfolder path becomes the category.
+async function addLibraryFiles(files) {
+  const media = files.filter((f) => /^(image|video)\//.test(f.type || guessMime(f.name)) || /\.(webm|mp4|m4v|png|jpe?g|webp|gif)$/i.test(f.name));
+  if (!media.length) return flashHint('No images or videos found there.');
+  let last = null, n = 0, failed = 0;
+  for (const f of media) {
+    flashHint(`Adding to the library: ${++n} of ${media.length}…`, 60000);
+    const parts = (f.webkitRelativePath || '').split('/').slice(1, -1); // drop the chosen folder and the file name
+    try {
+      const a = await fileAsset(f);
+      last = await addToLibrary({ name: tidyName(f.name), category: parts.join(' / '), ...a });
+    } catch (err) {
+      failed++;
+      console.warn('library', f.name, err);
+    }
+  }
+  await refreshLibrary(last?.id ?? libSel);
+  flashHint(`Added ${n - failed} effect${n - failed === 1 ? '' : 's'} to the library` + (failed ? ` (${failed} could not be read).` : '.'), 6000);
+}
+
+async function refreshLibrary(selectId) {
+  library = await store.listLibrary();
+  if (selectId !== undefined) libSel = selectId;
+  if (libSel && !library.some((x) => x.id === libSel)) libSel = null;
+  renderLibrary();
+}
+
+function renderLibrary() {
+  const q = $('libSearch').value.trim().toLowerCase();
+  const items = library.filter((x) => !q || `${x.name} ${x.category || ''}`.toLowerCase().includes(q));
+  $('libGrid').replaceChildren(...items.map((x) => {
+    const el = document.createElement('div');
+    el.className = 'lib-tile' + (x.id === libSel ? ' active' : '');
+    el.draggable = true;
+    el.title = `${x.name}${x.category ? ` (${x.category})` : ''}: click, then click the map to place. Or drag it onto the map.`;
+    const img = document.createElement('img');
+    img.src = x.thumb;
+    img.alt = '';
+    img.loading = 'lazy';
+    const name = document.createElement('span');
+    name.textContent = x.name;
+    el.append(img, name);
+    if (x.category) {
+      const cat = document.createElement('small');
+      cat.textContent = x.category;
+      el.append(cat);
+    }
+    el.onclick = () => { libSel = x.id; renderLibrary(); armLibrary(x); };
+    el.ondragstart = (e) => { e.dataTransfer.setData('text/x-tablelight-lib', x.id); e.dataTransfer.effectAllowed = 'copy'; };
+    return el;
+  }));
+  $('libEmpty').hidden = library.length > 0;
+  $('libCategories').replaceChildren(...[...new Set(library.map((x) => x.category).filter(Boolean))].map((c) => Object.assign(document.createElement('option'), { value: c })));
+  const it = library.find((x) => x.id === libSel);
+  $('libEditor').hidden = !it;
+  if (it) {
+    $('libName').value = it.name;
+    $('libCategory').value = it.category || '';
+    $('libSize').value = it.defaults.size;
+    $('libOpacity').value = it.defaults.opacity;
+    $('libLayer').value = it.defaults.layer;
+    $('libBlend').value = it.defaults.blend;
+  }
+}
+
+async function libraryMedia(item) {
+  if (!libMedia.has(item.id)) libMedia.set(item.id, await decodeMedia({ mime: item.mime, bytes: await item.blob.arrayBuffer() }));
+  return libMedia.get(item.id);
+}
+
+// Click-to-place: the next click on the map places this effect.
+async function armLibrary(item) {
+  if (!scene.map) return flashHint('Load a map first.');
+  libArmed = { item, media: await libraryMedia(item) };
+  setTool('libPlace');
+}
+
+// Put a library effect into the scene at map point `at`. The scene gets its own copy of the file
+// (shared by every placement of the same library item), so scenes stay self-contained.
+async function placeFromLibrary(item, at) {
+  const assetId = 'lib-' + item.id;
+  if (!assets.has(assetId)) {
+    const asset = { mime: item.mime, bytes: await item.blob.arrayBuffer() };
+    assets.set(assetId, asset);
+    images.set(assetId, await decodeMedia(asset));
+  }
+  const d = item.defaults;
+  const e = {
+    id: uid(), type: 'image', name: item.name, assetId, libId: item.id,
+    x: at.x, y: at.y, w: d.size * scene.grid.size, rot: 0, opacity: d.opacity,
+    blend: d.blend, layer: d.layer, hidden: false, locked: false,
+  };
+  scene.effects.push(e);
+  objectsChanged();
+  return e;
+}
+
+const libField = (id, apply, evt = 'change') => $(id).addEventListener(evt, async () => {
+  const it = library.find((x) => x.id === libSel);
+  if (!it) return;
+  apply(it, $(id));
+  await store.putLibraryItem(it);
+  if (id === 'libName' || id === 'libCategory') await refreshLibrary();
+});
+libField('libName', (it, el) => { it.name = el.value.trim() || it.name; });
+libField('libCategory', (it, el) => { it.category = el.value.trim(); });
+libField('libSize', (it, el) => { const v = Number(el.value); if (v > 0) it.defaults.size = v; });
+libField('libOpacity', (it, el) => { it.defaults.opacity = Number(el.value); });
+libField('libLayer', (it, el) => { it.defaults.layer = el.value; });
+libField('libBlend', (it, el) => { it.defaults.blend = el.value; });
+$('libSearch').oninput = renderLibrary;
+$('libPlace').onclick = () => { const it = library.find((x) => x.id === libSel); if (it) armLibrary(it); };
+$('libDelete').onclick = async () => {
+  const it = library.find((x) => x.id === libSel);
+  if (!it || !confirm(`Remove “${it.name}” from the library? Effects already placed on maps stay.`)) return;
+  await store.deleteLibraryItem(it.id);
+  disposeMedia(libMedia.get(it.id));
+  libMedia.delete(it.id);
+  if (libArmed?.item.id === it.id) setTool('select');
+  await refreshLibrary(null);
+};
+for (const id of ['libFiles', 'libFolder']) {
+  $(id).onchange = async (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    await addLibraryFiles(files);
+  };
+}
+$('eToLibrary').onclick = async () => {
+  const e = selEffects().find((x) => x.type === 'image');
+  if (!e || !assets.has(e.assetId)) return flashHint('Select an image or video effect on the map first.');
+  const a = assets.get(e.assetId);
+  const rec = await addToLibrary({
+    name: e.name || 'Effect', mime: a.mime, bytes: a.bytes,
+    defaults: { size: Math.round((e.w / scene.grid.size) * 100) / 100, blend: e.blend || 'source-over', layer: e.layer, opacity: e.opacity },
+  });
+  await refreshLibrary(rec.id);
+  flashHint(`“${rec.name}” saved to the effects library.`);
+};
+$('libExport').onclick = async () => {
+  if (!library.length) return flashHint('The library is empty.');
+  try {
+    await store.exportLibrary(library);
+  } catch (err) {
+    alert('Library export failed (it may be too large for one file): ' + err.message);
+  }
+};
+$('libImport').onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const items = await store.importLibraryFile(f);
+    const have = new Set(library.map((x) => x.id));
+    for (const it of items) await store.putLibraryItem(it); // same id = same effect: replaced, not duplicated
+    await refreshLibrary();
+    flashHint(`Imported ${items.length} effects (${items.filter((x) => !have.has(x.id)).length} new).`, 5000);
+  } catch (err) {
+    alert('Library import failed: ' + err.message);
+  }
+};
+
 function effectLabel(e) {
   if (e.type === 'template') return `${TEMPLATE_SHAPES[e.shape]} ${e.size} ft`;
   if (e.type === 'light') return `${e.name || 'Light'} (${e.bright}/${e.dim} ft)`;
@@ -1100,6 +1301,14 @@ canvas.addEventListener('pointerdown', (e) => {
     case 'ping':
       ping(p);
       break;
+    case 'libPlace':
+      if (!libArmed) break;
+      placeFromLibrary(libArmed.item, { x: p.x, y: p.y }).then((eff) => {
+        if (e.shiftKey) return; // keep placing
+        setTool('select');
+        select([eff.id]);
+      });
+      break;
   }
   redraw();
 });
@@ -1149,7 +1358,7 @@ canvas.addEventListener('pointermove', (e) => {
   const p = toMap(e);
   mouseMap = p;
   if (!drag) {
-    if (['reveal', 'hide', ...WALL_TOOLS].includes(tool)) redraw();
+    if (['reveal', 'hide', 'libPlace', ...WALL_TOOLS].includes(tool)) redraw();
     if (tool === 'select' && !spaceDown) canvas.style.cursor = onPlayerBoxEdge(p) ? 'grab' : 'default';
     return;
   }
@@ -1362,6 +1571,13 @@ stage.addEventListener('dragleave', () => stage.classList.remove('dragover'));
 stage.addEventListener('drop', async (e) => {
   e.preventDefault();
   stage.classList.remove('dragover');
+  const libId = e.dataTransfer.getData('text/x-tablelight-lib');
+  if (libId) {
+    const it = library.find((x) => x.id === libId);
+    if (!scene.map) return flashHint('Load a map first.');
+    if (it) select([(await placeFromLibrary(it, toMap(e))).id]);
+    return;
+  }
   const files = [...e.dataTransfer.files];
   const at = scene.map ? toMap(e) : null;
   await routeFiles(files, { at, effect: e.shiftKey || dropShift });
@@ -1417,9 +1633,11 @@ const HINTS = {
   measure: 'Drag to measure. Players see it too unless turned off.',
   ping: 'Click to ping a spot on both screens.',
   calibrate: 'Zoom in and drag a box exactly over ONE grid square printed on the map (for hex grids: a box tightly around one hex).',
+  libPlace: 'Click the map to place the effect (Shift-click to place more). Esc cancels.',
 };
 
 function setTool(t) {
+  if (t !== 'libPlace') libArmed = null;
   if (t !== 'wall' && t !== 'door') chain = null;
   if (t !== 'shape') arcDraft = null;
   // keep "Draw as" consistent with the tool: doors for the Doors tool, walls otherwise
@@ -1475,7 +1693,8 @@ addEventListener('keydown', (e) => {
     return redraw();
   }
   if (k === 'Escape') {
-    if (chain || arcDraft) { chain = null; arcDraft = null; }
+    if (tool === 'libPlace') setTool('select');
+    else if (chain || arcDraft) { chain = null; arcDraft = null; }
     else select([]);
     redraw();
   }
@@ -1904,6 +2123,21 @@ $('blackoutBtn').onclick = toggleBlackout;
 /* ---------- Render loop ---------- */
 
 function overlay(c, px) {
+  if (tool === 'libPlace' && libArmed && mouseMap) {
+    const { w: mw, h: mh } = mediaSize(libArmed.media);
+    const w = libArmed.item.defaults.size * scene.grid.size, h = mw ? (w * mh) / mw : w;
+    c.save();
+    c.globalAlpha = 0.6 * libArmed.item.defaults.opacity;
+    c.globalCompositeOperation = libArmed.item.defaults.blend;
+    c.drawImage(libArmed.media, mouseMap.x - w / 2, mouseMap.y - h / 2, w, h);
+    c.restore();
+    c.save();
+    c.strokeStyle = '#4da3ff';
+    c.lineWidth = 1.5 * px;
+    c.setLineDash([6 * px, 4 * px]);
+    c.strokeRect(mouseMap.x - w / 2, mouseMap.y - h / 2, w, h);
+    c.restore();
+  }
   if (preview) {
     c.save();
     c.lineWidth = 2 * px;
@@ -2013,6 +2247,7 @@ canvas.addEventListener('pointerleave', () => { mouseMap = null; redraw(); });
   setTool('select');
   showFoundryDir();
   await refreshDisplays();
+  await refreshLibrary().catch((err) => console.warn('library', err));
   const list = await store.listScenes();
   const last = list.find((s) => s.id === pref('lastScene')) || list[0];
   if (last) await switchScene(last.id);

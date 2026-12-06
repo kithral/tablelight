@@ -37,6 +37,8 @@ Trunk-based: no `develop` branch. Each change goes on a short-lived branch off `
 
 **Assets and persistence.** Binary media (map, token images, effect videos, cover image) live in an in-memory `assets` Map keyed by `assetId` (`{ mime, bytes }`); scene objects reference them by `assetId`. `storage.js` autosaves to IndexedDB (scene JSON + asset Blobs + fog bytes) and exports/imports a self-contained `.tmap.json` (base64 assets). When adding an object type that references media, update `usedAssetIds()` in `storage.js` and `playerAssetIds()` in `gm.js`.
 
+**Effects library**: a second IndexedDB store (`library`, DB version 2, `storage.js`) shared by all scenes; records hold the file as a Blob, a thumbnail data URL and placement defaults. Placing one copies the file into the scene's `assets` under `lib-<libraryId>`, so scenes stay self-contained.
+
 **Importers** (`importers.js`): Universal VTT (`.dd2vtt`/`.uvtt`/`.df2vtt`) and Foundry scene JSON exports, mapping walls/doors/lights/tiles/tokens/grid into the scene model. Foundry semantics were checked against Foundry v14 source; overhead tiles become `roof`-layer effects.
 
 **Walls** (`vision.js` header documents the shape): `sight`/`light` say what a segment blocks (`light` missing = same as `sight`, for old saves), `dir` makes it one-way using Foundry's side convention (`wallSide`), `door` 2 = secret door, and `group` ties together the segments of a column/block/curve drawn with the Shapes tool. Presets for the GM menus are `WALL_KINDS` in `gm.js`.

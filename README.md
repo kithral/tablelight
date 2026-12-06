@@ -55,6 +55,19 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
 - **Darkness** slider plus **lights** (L) and token-carried light (torch, lantern, …). Lights are blocked by walls.
 - **Weather**: rain, snow, mist, embers.
 
+### Effects library
+Your own effects, kept once and usable in every scene (*Effects library* panel):
+- **+ Add files…** or **+ Add folder…**: images, animated GIFs and videos. Transparent `.webm` works best
+  (e.g. JB2A-style effect packs). With a folder, subfolder names become categories (`Fire`, `Magic / Circles`).
+- **To library** (in the effect editor) saves an effect already on the map, with its size, blend, layer and opacity.
+- **Place**: click an effect, then click the map (Shift-click places several, Esc stops), or drag it onto the map.
+- Select an effect in the library to rename it, set its category and its default size (in squares), opacity,
+  layer and blend. Search matches names and categories.
+- **Export library… / Import library…** move it to another computer as one `.tlib.json` file. Very large packs
+  (hundreds of MB) are better added with **+ Add folder…** on each computer.
+
+Each scene keeps its own copy of the effects placed in it, so scenes still export and load on their own.
+
 ### Grids
 Square, or hex in either orientation (rows = pointy-top, columns = flat-top), as in Foundry: the hex size is the
 flat-to-flat width. **Align grid** works for hexes too (drag a box tightly around one hex). Measuring counts hexes,
