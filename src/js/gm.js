@@ -25,7 +25,8 @@ const fog = new Fog();
 const camera = new Camera();
 let viewSize = { w: 1, h: 1 };
 let playerSize = { w: 1920, h: 1080 }; // last known (saved in prefs), so the view box shows before connecting
-let playerScreen = null; // screen the player window is on: { w, h } in physical pixels, dpr
+let playerScreen = null; // the player screen (the TV): { w, h } in physical pixels, dpr. Saved in prefs.
+let liveDpr = 1; // display scaling of the player window right now
 let playerConnected = false;
 let blackout = false;
 let coverShown = false;
@@ -45,7 +46,8 @@ let dirty = true;
 const prefs = JSON.parse(localStorage.getItem('tabletop-prefs') || '{}');
 const pref = (k, d) => (k in prefs ? prefs[k] : d);
 const setPref = (k, v) => { prefs[k] = v; localStorage.setItem('tabletop-prefs', JSON.stringify(prefs)); };
-playerSize = pref('playerSize', playerSize);
+playerScreen = pref('playerRes', null);
+const inchOn = () => !!pref('inchSquares', false); // 1-inch squares: one setting for every scene
 
 const redraw = () => { dirty = true; };
 const findToken = (id) => scene.tokens.find((t) => t.id === id);
@@ -112,9 +114,11 @@ net.on((msg) => {
       break;
     case 'size':
       playerSize = { w: msg.w, h: msg.h };
-      setPref('playerSize', playerSize);
-      if (msg.sw) {
+      liveDpr = msg.dpr || 1;
+      // Only a fullscreen player window tells us the TV's resolution; a stray window elsewhere must not.
+      if (msg.sw && msg.w >= msg.sw - 2 && msg.h >= msg.sh - 2) {
         playerScreen = { w: Math.round(msg.sw * msg.dpr), h: Math.round(msg.sh * msg.dpr), dpr: msg.dpr };
+        setPref('playerRes', playerScreen);
         updateInchLock();
         syncScreenUi();
       }
@@ -134,6 +138,7 @@ function setConnected(on) {
   const el = $('playerStatus');
   el.textContent = on ? `Player display: connected (${Math.round(playerSize.w)}×${Math.round(playerSize.h)})` : 'Player display: not connected';
   el.className = 'status ' + (on ? 'on' : 'off');
+  redraw(); // the view box switches between the live window and the saved TV size
 }
 
 /* ---------- Persistence ---------- */
@@ -748,7 +753,8 @@ function fitGmCamera() {
 }
 
 function rotatedPlayerSize() {
-  return scene.view.rot % 180 !== 0 ? { w: playerSize.h, h: playerSize.w } : playerSize;
+  const s = viewSizeForBox();
+  return scene.view.rot % 180 !== 0 ? { w: s.h, h: s.w } : s;
 }
 
 function applyLock() {
@@ -775,6 +781,13 @@ function matchPlayerToGm() {
   changed();
 }
 
+// Size of the player view in CSS px: the live window when connected, otherwise the saved TV
+// resolution, so planning without the TV still shows the true table area.
+function viewSizeForBox() {
+  if (playerConnected || !playerScreen) return playerSize;
+  return { w: playerScreen.w / playerScreen.dpr, h: playerScreen.h / playerScreen.dpr };
+}
+
 // Player screen pixels (CSS px, which is what the view scale uses) per physical inch.
 // From the measuring bar (physical px per inch, stored) or from the stated diagonal.
 function playerPxPerInch() {
@@ -789,7 +802,7 @@ function playerPxPerInch() {
 
 // With "1-inch grid squares" on, keep the square size matched to the player screen.
 function updateInchLock() {
-  if (!scene.view.lockInch) return;
+  if (!inchOn()) return;
   const ppi = playerPxPerInch();
   if (!ppi) return;
   const v = Math.round(ppi * 100) / 100;
@@ -802,7 +815,9 @@ function updateInchLock() {
 }
 
 function syncScreenUi() {
-  $('lockInch').checked = !!scene.view.lockInch;
+  $('lockInch').checked = inchOn();
+  $('resW').value = playerScreen?.w || '';
+  $('resH').value = playerScreen?.h || '';
   $('lockCellPx').value = scene.view.lockCellPx || '';
   const ppi = playerPxPerInch();
   const bar = pref('screenMethod', 'diag') === 'bar';
@@ -811,14 +826,14 @@ function syncScreenUi() {
   $('screenBarWrap').hidden = !bar;
   $('measureBarBtn').textContent = measureBarShown ? 'Hide measuring bar' : 'Show measuring bar';
   let text;
-  if (!playerScreen) text = 'Open the player display (fullscreen on the TV) to detect its resolution.';
+  if (!playerScreen) text = 'Open the player display fullscreen on the TV to detect its resolution, or type it above.';
   else {
     text = `Player screen: ${playerScreen.w}×${playerScreen.h} px` + (playerScreen.dpr !== 1 ? ` (scaling ${Math.round(playerScreen.dpr * 100)}%)` : '');
     const from = bar ? 'measured' : `${pref('screenDiag', 0)}″`;
     text += ppi ? `, ${from} → ${(ppi * playerScreen.dpr).toFixed(1)} pixels per inch.`
       : bar ? '. Show the measuring bar and enter its length.' : '. Enter its size to get 1-inch squares.';
   }
-  if (scene.view.lockInch && !ppi) text += ' 1-inch squares will apply once both are known.';
+  if (inchOn() && !ppi) text += ' 1-inch squares will apply once both are known.';
   $('screenInfo').textContent = text;
 }
 
@@ -844,12 +859,12 @@ $('barInches').onchange = (e) => {
   const inches = Number(e.target.value);
   e.target.value = '';
   if (!(inches > 0)) return;
-  if (!measureBarShown || !playerScreen) return flashHint('Show the measuring bar on the player screen first, then measure it.');
-  setPref('screenPpi', (measureBarLen * playerScreen.dpr) / inches); // physical px per inch
+  if (!measureBarShown) return flashHint('Show the measuring bar on the player screen first, then measure it.');
+  setPref('screenPpi', (measureBarLen * liveDpr) / inches); // physical px per inch
   toggleMeasureBar();
   updateInchLock();
   syncScreenUi();
-  flashHint(`Player screen measured: ${(measureBarLen * playerScreen.dpr / inches).toFixed(1)} pixels per inch.`, 5000);
+  flashHint(`Player screen measured: ${(measureBarLen * liveDpr / inches).toFixed(1)} pixels per inch.`, 5000);
 };
 $('screenDiag').onchange = (e) => {
   const v = Number(e.target.value);
@@ -857,11 +872,22 @@ $('screenDiag').onchange = (e) => {
   updateInchLock();
   syncScreenUi();
 };
-$('lockInch').onchange = (e) => {
-  scene.view.lockInch = e.target.checked;
-  if (scene.view.lockInch) {
+for (const id of ['resW', 'resH']) {
+  $(id).onchange = () => {
+    const w = Math.round(Number($('resW').value)), h = Math.round(Number($('resH').value));
+    if (!(w >= 320 && h >= 200)) return;
+    playerScreen = { w, h, dpr: playerScreen?.dpr || 1 };
+    setPref('playerRes', playerScreen);
     updateInchLock();
-    if (!playerPxPerInch()) flashHint('Enter the screen size and open the player display to lock 1-inch squares.', 5000);
+    syncScreenUi();
+    redraw();
+  };
+}
+$('lockInch').onchange = (e) => {
+  setPref('inchSquares', e.target.checked);
+  if (inchOn()) {
+    updateInchLock();
+    if (!playerPxPerInch()) flashHint('Enter the screen size and resolution (or open the player display on the TV) to lock 1-inch squares.', 6000);
   } else {
     scene.view.lockCellPx = null;
     sendView();
@@ -869,12 +895,22 @@ $('lockInch').onchange = (e) => {
   syncScreenUi();
   changed();
 };
+
+// On loading a scene: apply the all-scenes 1-inch setting (scenes saved with the old per-scene lock follow it too).
+function applyInchSetting() {
+  if (inchOn()) return updateInchLock();
+  if (scene.view.lockInch) {
+    scene.view.lockCellPx = null;
+    scene.view.lockInch = false;
+    sendView();
+  }
+}
 // Ruler check: a square measured M inches, so the real diagonal is M times what we assumed.
 $('squareMeasured').onchange = (e) => {
   const m = Number(e.target.value);
   e.target.value = '';
   if (!(m > 0)) return;
-  if (!playerPxPerInch() || !scene.view.lockInch) return flashHint('Turn on 1-inch grid squares (with the screen size set) before the ruler check.');
+  if (!playerPxPerInch() || !inchOn()) return flashHint('Turn on 1-inch grid squares (with the screen size set) before the ruler check.');
   if (pref('screenMethod', 'diag') === 'bar') {
     setPref('screenPpi', Number(pref('screenPpi', 0)) / m);
     flashHint(`Screen corrected by ${m}″. Measure again to check.`, 5000);
@@ -1504,7 +1540,7 @@ $('followGm').onchange = (e) => e.target.checked && matchPlayerToGm();
 $('lockCellPx').onchange = (e) => {
   const v = Number(e.target.value);
   scene.view.lockCellPx = v >= 10 ? v : null;
-  scene.view.lockInch = false; // a typed size overrides the automatic 1-inch lock
+  setPref('inchSquares', false); // a typed size overrides the automatic 1-inch lock
   applyLock();
   sendView();
   syncScreenUi();
@@ -1796,8 +1832,8 @@ function syncUi() {
   $('mapInfo').textContent = scene.map ? `${scene.map.w} × ${scene.map.h} px${isVideoMap() ? ' (animated)' : ''}` : 'No map loaded.';
   $('dropHint').hidden = !!scene.map;
   syncFogUi();
+  applyInchSetting();
   syncScreenUi();
-  updateInchLock();
   $('weather').value = scene.atmosphere.weather;
   $('weatherIntensity').value = scene.atmosphere.intensity;
   $('darkness').value = scene.atmosphere.darkness;
@@ -1882,7 +1918,8 @@ function overlay(c, px) {
 
 // The player view box's corners on the GM map.
 function playerBoxCorners() {
-  return new Camera(scene.view.cx, scene.view.cy, scene.view.scale, scene.view.rot).corners(playerSize.w, playerSize.h);
+  const s = viewSizeForBox();
+  return new Camera(scene.view.cx, scene.view.cy, scene.view.scale, scene.view.rot).corners(s.w, s.h);
 }
 
 // Is p on the player view box's edge (or its label), where the Select tool can grab it?
@@ -1908,7 +1945,7 @@ function playerViewLabel() {
   if (!scene.map || !cell) return '';
   const { w, h } = rotatedPlayerSize();
   const f = (v) => (Math.round(v * 10) / 10).toString();
-  return ` · ${f(w / cell)} × ${f(h / cell)} squares` + (scene.view.lockInch && scene.view.lockCellPx ? ' (1″)' : '')
+  return ` · ${f(w / cell)} × ${f(h / cell)} squares` + (inchOn() && scene.view.lockCellPx ? ' (1″)' : '')
     + (playerConnected ? '' : ' · not connected');
 }
 

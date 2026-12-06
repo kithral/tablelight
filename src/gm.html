@@ -116,7 +116,15 @@
           </label>
         </div>
       </div>
-      <label class="check" title="Each grid square is exactly 1 inch on the player screen, so standard minis fit"><input type="checkbox" id="lockInch"> 1-inch grid squares (for minis)</label>
+      <div class="row">
+        <label class="field" title="The player screen's resolution. Filled in automatically when the player display is fullscreen on it; type it to plan without the TV connected.">Resolution: width (px)
+          <input type="number" id="resW" min="320" max="16000" step="1" placeholder="1920">
+        </label>
+        <label class="field">height (px)
+          <input type="number" id="resH" min="200" max="16000" step="1" placeholder="1080">
+        </label>
+      </div>
+      <label class="check" title="Each grid square is exactly 1 inch on the player screen, so standard minis fit. Applies to every scene."><input type="checkbox" id="lockInch"> 1-inch grid squares (for minis, all scenes)</label>
       <p class="muted small" id="screenInfo"></p>
       <div class="row">
         <label class="field" title="Hold a ruler to a square on the player screen and enter what it measures; the screen size is corrected to match">Ruler check: a square measures (in)

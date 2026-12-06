@@ -100,19 +100,22 @@ Choose the mode in the *Fog of war* panel:
 - **Blackout** (B): blank the player screen instantly.
 
 ### 1-inch squares for miniatures
-1. Open the player display fullscreen on the TV. Tablelight reads its resolution and display scaling.
+1. Open the player display fullscreen on the TV. Tablelight reads and remembers its resolution and display
+   scaling. Planning without the TV connected? Type its **Resolution** instead (e.g. 1920 × 1080).
 2. Tell it the screen's physical size, one of two ways (*Player screen size from*):
    - **Diagonal**: the size on the box, e.g. `42`. A 42″ 1080p screen works out at 52.5 pixels per inch.
    - **Measuring bar** (most accurate): click **Show measuring bar**, measure the white bar on the TV end to end
      with a tape measure, and type its length. This also accounts for TVs that enlarge HDMI input.
-3. Tick **1-inch grid squares**.
+3. Tick **1-inch grid squares**. It applies to every scene, so each map you open is at table scale.
 4. Hold a ruler to a square. If it isn't exactly 1″, type what it measures into **Ruler check** and the
    size is corrected.
 5. Set the TV's picture size to *Just Scan*, *Screen Fit*, *1:1* or *Original* if it has it, so the edges
    of the map aren't cut off.
 
 **Square size (px)** shows the result; typing your own value there overrides the automatic setting.
-The screen measurement is remembered on this computer; 1-inch squares are switched on per scene.
+The screen's size, resolution and the 1-inch setting are remembered on this computer. The blue box on the GM
+map uses them even when the TV isn't connected, so you can plan which part of a big map goes on the table.
+Only a fullscreen player window updates the remembered resolution, so a test window on another monitor won't.
 
 ### Shortcuts
 | Key | Action |

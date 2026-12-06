@@ -31,7 +31,7 @@ export function emptyScene(name = 'Untitled scene') {
     atmosphere: defaultAtmosphere(),
     cover: defaultCover(), // title card shown on the player display before the reveal
     fogEnabled: true,
-    view: { cx: 0, cy: 0, scale: 1, rot: 0, lockCellPx: null, lockInch: false }, // player viewport
+    view: { cx: 0, cy: 0, scale: 1, rot: 0, lockCellPx: null }, // player viewport
   };
 }
 
