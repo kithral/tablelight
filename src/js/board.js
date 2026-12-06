@@ -1,5 +1,5 @@
 // Shared scene model + rendering used by both the GM and the player view.
-import { sightPolygons, canSee, visionSources, visibilityPolygon, cachedPolygon, tracePolygon } from './vision.js';
+import { sightPolygons, canSee, visionSources, visibilityPolygon, cachedPolygon, tracePolygon, wallSide } from './vision.js';
 
 export const FOG_MAX = 2048; // longest side of the fog mask, in mask pixels
 
@@ -25,7 +25,7 @@ export function emptyScene(name = 'Untitled scene') {
     grid: defaultGrid(),
     tokens: [],
     effects: [], // templates, image/video overlays, light sources
-    walls: [], // { id, x1, y1, x2, y2, door, open, sight }
+    walls: [], // { id, x1, y1, x2, y2, door, open, sight, light, dir, group } (see vision.js)
     wallsRev: 0,
     vision: { enabled: false, explore: true },
     atmosphere: defaultAtmosphere(),
@@ -393,7 +393,7 @@ export function render(ctx, w, h, scene, opts) {
     ctx.restore();
   }
 
-  if (gm && map && (opts.showWalls || scene.walls.some((x) => x.door))) drawWalls(ctx, scene.walls, px, opts.showWalls, opts.selectedWall);
+  if (gm && map && (opts.showWalls || scene.walls.some((x) => x.door))) drawWalls(ctx, scene.walls, px, opts.showWalls, opts.selectedWalls);
   if (opts.measureLine) drawMeasure(ctx, scene.grid, opts.measureLine, px);
   if (opts.pings) drawPings(ctx, opts.pings, px, scene.grid.size);
   if (opts.playerRect) drawPlayerRect(ctx, opts.playerRect, px);
@@ -760,7 +760,7 @@ function drawLighting(ctx, scene, camera, w, h, dpr, gm, time) {
     l.save();
     if (scene.walls.length) {
       const poly = cachedPolygon(`l:${L.x.toFixed(1)},${L.y.toFixed(1)},${Math.round(L.dim)}:${scene.wallsRev || 0}`,
-        () => visibilityPolygon(L.x, L.y, scene.walls, bounds, L.dim * 1.1));
+        () => visibilityPolygon(L.x, L.y, scene.walls, bounds, L.dim * 1.1, 'light'));
       l.beginPath();
       tracePolygon(l, poly);
       l.clip();
@@ -845,27 +845,34 @@ function roofAlpha(scene, e, img) {
 
 export const doorAt = (w) => ({ x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 });
 
-function drawWalls(ctx, walls, px, showAll, selectedWall) {
+export const wallColor = (w) =>
+  w.door === 2 ? '#b57cff' : w.door ? '#ff9f43' : w.sight === false ? '#7ee2e2' : w.dir ? '#ff7eb6' : '#f2f2f2';
+
+function drawWalls(ctx, walls, px, showAll, selected) {
   ctx.save();
   ctx.lineCap = 'round';
   if (showAll) {
     for (const w of walls) {
+      const on = selected?.has(w.id);
       ctx.beginPath();
       ctx.moveTo(w.x1, w.y1);
       ctx.lineTo(w.x2, w.y2);
-      ctx.lineWidth = (w.id === selectedWall ? 6 : 4) * px;
-      ctx.strokeStyle = w.id === selectedWall ? '#ffd34d'
-        : w.door === 2 ? '#b57cff' : w.door ? '#ff9f43' : w.sight === false ? '#7ee2e2' : '#f2f2f2';
+      ctx.lineWidth = (on ? 6 : 4) * px;
+      ctx.strokeStyle = on ? '#ffd34d' : wallColor(w);
       ctx.globalAlpha = w.door && w.open ? 0.4 : 0.85;
-      ctx.setLineDash(w.sight === false ? [6 * px, 5 * px] : []);
+      // dashed: lets vision through (window); dotted: blocks vision but lets light through
+      ctx.setLineDash(w.sight === false ? [6 * px, 5 * px] : w.light === false ? [2 * px, 5 * px] : []);
       ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(w.x1, w.y1, 3 * px, 0, Math.PI * 2);
-      ctx.arc(w.x2, w.y2, 3 * px, 0, Math.PI * 2);
-      ctx.fillStyle = '#fff';
-      ctx.fill();
+      ctx.setLineDash([]);
+      if (w.dir) drawWallArrow(ctx, w, px);
+      if (!w.group || on) {
+        ctx.beginPath();
+        ctx.arc(w.x1, w.y1, 3 * px, 0, Math.PI * 2);
+        ctx.arc(w.x2, w.y2, 3 * px, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+      }
     }
-    ctx.setLineDash([]);
   }
   // Door controls: click to open/close.
   ctx.globalAlpha = 1;
@@ -892,6 +899,26 @@ function drawWalls(ctx, walls, px, showAll, selectedWall) {
     }
   }
   ctx.restore();
+}
+
+// One-way wall: an arrow across the middle shows the direction vision and light pass through.
+function drawWallArrow(ctx, w, px) {
+  const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1;
+  let nx = -(w.y2 - w.y1) / len, ny = (w.x2 - w.x1) / len;
+  const mx = (w.x1 + w.x2) / 2, my = (w.y1 + w.y2) / 2;
+  // sources on side `dir` are blocked, so vision passes from the other side towards `dir`
+  if (wallSide(w, mx + nx, my + ny) !== w.dir) { nx = -nx; ny = -ny; }
+  const a = 9 * px, ux = ny, uy = -nx; // ux, uy: along the wall
+  const tx = mx + nx * a, ty = my + ny * a; // arrow tip
+  ctx.beginPath();
+  ctx.moveTo(mx - nx * a, my - ny * a);
+  ctx.lineTo(tx, ty);
+  ctx.moveTo(tx - (nx - ux) * a * 0.6, ty - (ny - uy) * a * 0.6);
+  ctx.lineTo(tx, ty);
+  ctx.lineTo(tx - (nx + ux) * a * 0.6, ty - (ny + uy) * a * 0.6);
+  ctx.lineWidth = 2.5 * px;
+  ctx.globalAlpha = 1;
+  ctx.stroke();
 }
 
 /* ---------- Weather (screen-space particles, clipped to the map) ---------- */

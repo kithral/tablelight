@@ -1,15 +1,31 @@
 // Walls, doors and line-of-sight (visibility polygons), Foundry-style.
 //
-// wall: { id, x1, y1, x2, y2, door: 0 | 1 | 2 (none | door | secret), open: bool, sight: bool }
+// wall: { id, x1, y1, x2, y2,
+//   door: 0 | 1 | 2 (none | door | secret door), open: bool,
+//   sight: bool (blocks vision), light: bool (blocks light; missing = same as sight),
+//   dir: 0 | 1 | 2 (blocks from both sides | only from side 1 | only from side 2, Foundry's WALL_DIRECTIONS),
+//   group?: id shared by the segments of one shape (column, block, curve) }
 
-export const blocksSight = (w) => w.sight !== false && !(w.door && w.open);
+// Which side of the wall (x1,y1)->(x2,y2) the point is on: 1 (left), 2 (right) or 0 (on the line).
+// Same orientation test as Foundry's Wall#orientPoint, so imported one-way walls keep their direction.
+export function wallSide(w, x, y) {
+  const o = (w.y1 - y) * (w.x2 - x) - (w.x1 - x) * (w.y2 - y);
+  return o === 0 ? 0 : o < 0 ? 1 : 2;
+}
+
+// Does this wall block vision (mode 'sight') or light (mode 'light') coming from (ox, oy)?
+export function wallBlocks(w, mode, ox, oy) {
+  if (w.door && w.open) return false;
+  if ((mode === 'light' ? w.light ?? w.sight : w.sight) === false) return false;
+  return !w.dir || wallSide(w, ox, oy) === w.dir;
+}
 
 // Visibility polygon from (ox, oy) against wall segments, bounded by a rectangle
 // and optionally by a radius. Returns a flat [x0, y0, x1, y1, ...] array.
-export function visibilityPolygon(ox, oy, walls, bounds, radius = Infinity) {
+export function visibilityPolygon(ox, oy, walls, bounds, radius = Infinity, mode = 'sight') {
   const segs = [];
   for (const w of walls) {
-    if (!blocksSight(w)) continue;
+    if (!wallBlocks(w, mode, ox, oy)) continue;
     if (radius !== Infinity && distToSegment(ox, oy, w.x1, w.y1, w.x2, w.y2) > radius) continue;
     segs.push([w.x1, w.y1, w.x2, w.y2]);
   }

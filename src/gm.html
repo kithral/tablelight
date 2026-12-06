@@ -28,6 +28,7 @@
     <hr>
     <button data-tool="wall" title="Draw walls (W): click to add points, double-click / Esc / right-click to finish">▙<span>Walls</span></button>
     <button data-tool="door" title="Draw doors (D)">⊟<span>Doors</span></button>
+    <button data-tool="shape" title="Wall shapes (O): columns, blocks and curved walls">◯<span>Shapes</span></button>
     <button data-tool="template" title="Spell templates (A): drag from the origin">◬<span>Template</span></button>
     <button data-tool="light" title="Place a light source (L)">✺<span>Light</span></button>
     <hr>
@@ -225,7 +226,47 @@
       <label class="check"><input type="checkbox" id="showWalls" checked> Show walls on GM screen</label>
       <p class="muted small" id="wallInfo"></p>
       <div class="row">
-        <button id="wallToggleDoor" title="Turn the selected wall into a door / back into a wall">Door ⇄ wall</button>
+        <label class="field" title="What the Walls, Doors and Shapes tools draw">Draw as
+          <select id="wallKind">
+            <option value="wall">Wall</option>
+            <option value="window">Window (see &amp; light pass)</option>
+            <option value="oneway">One-way wall</option>
+            <option value="door">Door</option>
+            <option value="secret">Secret door</option>
+          </select>
+        </label>
+        <label class="field" title="What the Shapes tool draws">Shape
+          <select id="shapeKind">
+            <option value="column">Column (circle)</option>
+            <option value="block">Block (rectangle)</option>
+            <option value="arc">Curved wall</option>
+          </select>
+        </label>
+      </div>
+      <div id="wallEditor" hidden>
+        <p class="muted small" id="wallSelInfo"></p>
+        <label class="field">Type
+          <select id="wSelKind">
+            <option value="" disabled>Mixed / custom</option>
+            <option value="wall">Wall</option>
+            <option value="window">Window</option>
+            <option value="oneway">One-way wall</option>
+            <option value="door">Door</option>
+            <option value="secret">Secret door</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="wSight"> Blocks vision</label>
+        <label class="check"><input type="checkbox" id="wLight"> Blocks light</label>
+        <div class="row">
+          <button id="wOneWay" title="Block from one side only. The arrow shows the way vision and light pass through.">One-way</button>
+          <button id="wFlip" title="Flip which side a one-way wall blocks">Flip ⇅</button>
+          <button id="wBothWays" title="Block from both sides">Both sides</button>
+        </div>
+        <div class="row">
+          <button id="wDelete" class="danger">Delete selected</button>
+        </div>
+      </div>
+      <div class="row">
         <button id="wallClear" class="danger">Clear walls</button>
       </div>
     </details>

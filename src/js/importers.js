@@ -100,9 +100,10 @@ export async function parseFoundryScene(json, resolve) {
   const walls = (json.walls || []).map((w) => {
     const [x1, y1, x2, y2] = w.c;
     const sight = (w.sight ?? w.sense ?? 20) !== 0;
+    const light = (w.light ?? w.sense ?? 20) !== 0;
     return {
       id: uid(), x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy,
-      door: w.door || 0, open: w.ds === 1, sight,
+      door: w.door || 0, open: w.ds === 1, sight, light, dir: w.dir || 0,
     };
   });
 

@@ -2,7 +2,7 @@
 import {
   Camera, Fog, render, fitCanvas, emptyScene, defaultGrid, defaultAtmosphere, uid,
   defaultCover, snapToken, cellCenter, tokenRadius, decodeMedia, mediaSize, disposeMedia, sceneAnimates,
-  hitEffect, doorAt, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
+  hitEffect, doorAt, wallColor, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
 } from './board.js';
 import { sightPolygons, distToSegment } from './vision.js';
 import { createTransport } from './transport.js';
@@ -32,8 +32,9 @@ let sentAssets = new Set();
 let fogHistory = [];
 let tool = 'select';
 let sel = new Set(); // selected token / effect ids
-let selectedWall = null;
+let selWalls = new Set(); // selected wall ids
 let chain = null; // wall being drawn: last point
+let arcDraft = null; // curved wall waiting for its bulge: { a, b }
 let pings = [];
 let measureLine = null;
 let preview = null; // overlay rect while dragging a box tool
@@ -166,8 +167,9 @@ async function loadInto({ scene: s, assets: a, fogBytes }) {
   }));
   fogHistory = [];
   sel = new Set();
-  selectedWall = null;
+  selWalls = new Set();
   chain = null;
+  arcDraft = null;
   if (scene.map) {
     if (fogBytes) await fog.loadBytes(fogBytes, scene.map.w, scene.map.h);
     else fog.reset(scene.map.w, scene.map.h, true);
@@ -434,7 +436,8 @@ function effectLabel(e) {
 function select(ids, add = false) {
   if (!add) sel = new Set();
   for (const id of ids) sel.add(id);
-  selectedWall = null;
+  selWalls = new Set();
+  syncWallUi();
   syncSelectionUi();
   redraw();
 }
@@ -481,9 +484,9 @@ function objectsChanged() {
 }
 
 function deleteSelection() {
-  if (selectedWall) {
-    scene.walls = scene.walls.filter((w) => w.id !== selectedWall);
-    selectedWall = null;
+  if (selWalls.size) {
+    scene.walls = scene.walls.filter((w) => !selWalls.has(w.id));
+    selWalls = new Set();
     return wallsChanged();
   }
   if (!sel.size) return;
@@ -503,10 +506,112 @@ function wallsChanged() {
   changed();
 }
 
-function snapWallPoint(p, free) {
+// Presets for the "Draw as" and "Type" menus.
+const WALL_KINDS = {
+  wall: { door: 0, sight: true, light: true, dir: 0 },
+  window: { door: 0, sight: false, light: false, dir: 0 },
+  oneway: { door: 0, sight: true, light: true, dir: 1 },
+  door: { door: 1, sight: true, light: true, dir: 0 },
+  secret: { door: 2, sight: true, light: true, dir: 0 },
+};
+const isDoorKind = (k) => k === 'door' || k === 'secret';
+
+function wallKindOf(w) {
+  const light = w.light ?? w.sight;
+  return Object.keys(WALL_KINDS).find((k) => {
+    const K = WALL_KINDS[k];
+    return K.door === (w.door || 0) && K.sight === (w.sight !== false) && K.light === (light !== false) && !K.dir === !w.dir;
+  }) || '';
+}
+
+function newWall(x1, y1, x2, y2, kind, group) {
+  const w = { id: uid(), x1, y1, x2, y2, open: false, ...WALL_KINDS[kind] };
+  if (group) w.group = group;
+  scene.walls.push(w);
+  return w;
+}
+
+// Turn points into wall segments sharing one group id; closed = also join the last point to the first.
+function addShape(pts, closed) {
+  const kind = isDoorKind($('wallKind').value) ? 'wall' : $('wallKind').value;
+  const group = uid();
+  const n = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    newWall(a.x, a.y, b.x, b.y, kind, group);
+  }
+  selWalls = new Set(scene.walls.filter((w) => w.group === group).map((w) => w.id));
+  wallsChanged();
+}
+
+// Segments per shape: about one per third of a grid square, within sensible limits.
+const segmentsFor = (length) => Math.max(4, Math.min(64, Math.ceil(length / (scene.grid.size / 3))));
+
+function circlePoints(c, r) {
+  const n = Math.max(12, segmentsFor(2 * Math.PI * r));
+  return Array.from({ length: n }, (_, i) => ({ x: c.x + r * Math.cos((i / n) * 2 * Math.PI), y: c.y + r * Math.sin((i / n) * 2 * Math.PI) }));
+}
+
+const rectPoints = (a, b) => [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }];
+
+// Arc from a to b passing through m (null if the three points are in a straight line).
+function arcPoints(a, b, m) {
+  const d = 2 * (a.x * (m.y - b.y) + m.x * (b.y - a.y) + b.x * (a.y - m.y));
+  if (Math.abs(d) < 1e-6) return null;
+  const sq = (p) => p.x * p.x + p.y * p.y;
+  const cx = (sq(a) * (m.y - b.y) + sq(m) * (b.y - a.y) + sq(b) * (a.y - m.y)) / d;
+  const cy = (sq(a) * (b.x - m.x) + sq(m) * (a.x - b.x) + sq(b) * (m.x - a.x)) / d;
+  const r = Math.hypot(a.x - cx, a.y - cy);
+  const ang = (p) => Math.atan2(p.y - cy, p.x - cx);
+  const norm = (x) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  const a0 = ang(a);
+  let sweep = norm(ang(b) - a0);
+  if (norm(ang(m) - a0) > sweep) sweep -= 2 * Math.PI; // go the other way round, through m
+  const n = segmentsFor(Math.abs(sweep) * r);
+  return Array.from({ length: n + 1 }, (_, i) => {
+    if (i === 0) return { x: a.x, y: a.y };
+    if (i === n) return { x: b.x, y: b.y };
+    const t = a0 + (sweep * i) / n;
+    return { x: cx + r * Math.cos(t), y: cy + r * Math.sin(t) };
+  });
+}
+
+// Click on a wall: select it (and the rest of its shape unless Alt is held). Shift adds/removes.
+function clickWall(w, e) {
+  const ids = w.group && !e.altKey ? scene.walls.filter((x) => x.group === w.group).map((x) => x.id) : [w.id];
+  if (e.shiftKey) {
+    const on = selWalls.has(w.id);
+    for (const id of ids) on ? selWalls.delete(id) : selWalls.add(id);
+  } else if (!selWalls.has(w.id)) {
+    selWalls = new Set(ids);
+  }
+  if (sel.size) { sel = new Set(); syncSelectionUi(); }
+  syncWallUi();
+}
+
+// Endpoint of a selected wall under the pointer, plus every wall end joined to it.
+function hitWallEnd(p) {
+  const r = 8 / camera.scale;
+  for (const w of scene.walls) {
+    if (!selWalls.has(w.id)) continue;
+    for (const [x, y] of [[w.x1, w.y1], [w.x2, w.y2]]) {
+      if (Math.hypot(x - p.x, y - p.y) > r) continue;
+      const ends = [];
+      for (const v of scene.walls) {
+        if (Math.hypot(v.x1 - x, v.y1 - y) < 0.5) ends.push({ w: v, k: 1 });
+        if (Math.hypot(v.x2 - x, v.y2 - y) < 0.5) ends.push({ w: v, k: 2 });
+      }
+      return ends;
+    }
+  }
+  return null;
+}
+
+function snapWallPoint(p, free, exclude) {
   const tol = 10 / camera.scale;
   let best = null, bd = tol;
   for (const w of scene.walls) {
+    if (exclude?.has(w)) continue;
     for (const [x, y] of [[w.x1, w.y1], [w.x2, w.y2]]) {
       const d = Math.hypot(x - p.x, y - p.y);
       if (d < bd) { bd = d; best = { x, y }; }
@@ -686,7 +791,7 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const p = toMap(e);
 
-  if (e.button === 2 && chain) { chain = null; return redraw(); }
+  if (e.button === 2 && (chain || arcDraft)) { chain = null; arcDraft = null; return redraw(); }
   if (e.button === 1 || e.button === 2 || spaceDown) {
     drag = { kind: 'pan', sx: e.clientX, sy: e.clientY, cx: camera.cx, cy: camera.cy };
     canvas.style.cursor = 'grabbing';
@@ -695,7 +800,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || !scene.map) return;
 
   // Door controls work with every tool except wall drawing.
-  if (tool !== 'wall' && tool !== 'door') {
+  if (!WALL_TOOLS.includes(tool)) {
     const d = hitDoor(p);
     if (d) {
       d.open = !d.open;
@@ -713,6 +818,8 @@ canvas.addEventListener('pointerdown', (e) => {
         if (!sel.has(hit.id)) select([hit.id]);
         const moving = [...selTokens(), ...selEffects()];
         drag = { kind: 'move', start: p, items: moving.map((o) => ({ o, x: o.x, y: o.y })) };
+      } else if ($('showWalls').checked && startWallEdit(p, e)) {
+        break;
       } else {
         if (!e.shiftKey) select([]);
         drag = { kind: 'marquee', start: p, add: e.shiftKey };
@@ -734,17 +841,27 @@ canvas.addEventListener('pointerdown', (e) => {
     case 'door': {
       const q = snapWallPoint(p, e.shiftKey);
       if (!chain) {
-        const nearEnd = scene.walls.some((w) => Math.hypot(w.x1 - q.x, w.y1 - q.y) < 1 || Math.hypot(w.x2 - q.x, w.y2 - q.y) < 1);
-        const w = !nearEnd && hitWall(p);
-        if (w) { sel = new Set(); selectedWall = w.id; syncSelectionUi(); break; }
-        selectedWall = null;
-        chain = { ...q, door: tool === 'door' ? 1 : 0 };
+        if (startWallEdit(p, e)) break;
+        clearWallSelection();
+        chain = { ...q, kind: $('wallKind').value };
       } else if (Math.hypot(q.x - chain.x, q.y - chain.y) > 1) {
-        scene.walls.push({ id: uid(), x1: chain.x, y1: chain.y, x2: q.x, y2: q.y, door: chain.door, open: false, sight: true });
-        chain = { ...q, door: chain.door };
-        if (chain.door) chain = null; // doors are single segments
+        newWall(chain.x, chain.y, q.x, q.y, chain.kind);
+        chain = isDoorKind(chain.kind) ? null : { ...q, kind: chain.kind }; // doors are single segments
         wallsChanged();
       }
+      break;
+    }
+    case 'shape': {
+      const q = snapWallPoint(p, e.shiftKey);
+      if (arcDraft) {
+        const pts = arcPoints(arcDraft.a, arcDraft.b, p);
+        addShape(pts || [arcDraft.a, arcDraft.b], false);
+        arcDraft = null;
+        break;
+      }
+      if (startWallEdit(p, e)) break;
+      clearWallSelection();
+      drag = { kind: 'shape', shape: $('shapeKind').value, start: q, end: q };
       break;
     }
     case 'template': {
@@ -788,11 +905,47 @@ canvas.addEventListener('dblclick', () => {
   if (chain) { chain = null; redraw(); }
 });
 
+const WALL_TOOLS = ['wall', 'door', 'shape'];
+
+function clearWallSelection() {
+  if (!selWalls.size) return;
+  selWalls = new Set();
+  syncWallUi();
+}
+
+// Pointer down with a wall-editing tool: drag a selected wall's end, move the selected walls,
+// or select the wall under the pointer. Returns false when there's nothing there (start drawing).
+function startWallEdit(p, e) {
+  const ends = hitWallEnd(p);
+  if (ends) {
+    drag = { kind: 'wallEnd', ends, walls: new Set(ends.map((x) => x.w)) };
+    return true;
+  }
+  // With the Walls/Doors tools, clicking exactly on a wall end (not of a selected wall) starts a new wall from it.
+  const q = snapWallPoint(p, e.shiftKey);
+  if ((tool === 'wall' || tool === 'door') && scene.walls.some((w) => Math.hypot(w.x1 - q.x, w.y1 - q.y) < 1 || Math.hypot(w.x2 - q.x, w.y2 - q.y) < 1)) return false;
+  const w = hitWall(p);
+  if (!w) return false;
+  clickWall(w, e);
+  if (selWalls.has(w.id) && !e.shiftKey) {
+    const walls = scene.walls.filter((x) => selWalls.has(x.id));
+    drag = { kind: 'wallMove', start: p, items: walls.map((x) => ({ w: x, c: [x.x1, x.y1, x.x2, x.y2] })) };
+  }
+  return true;
+}
+
+// Move delta for walls: whole half-squares on square grids, free with Shift or on hex grids.
+function wallDelta(dx, dy, free) {
+  if (free || isHex(scene.grid)) return [dx, dy];
+  const h = scene.grid.size / 2;
+  return [Math.round(dx / h) * h, Math.round(dy / h) * h];
+}
+
 canvas.addEventListener('pointermove', (e) => {
   const p = toMap(e);
   mouseMap = p;
   if (!drag) {
-    if (['reveal', 'hide', 'wall', 'door'].includes(tool)) redraw();
+    if (['reveal', 'hide', ...WALL_TOOLS].includes(tool)) redraw();
     return;
   }
   switch (drag.kind) {
@@ -811,6 +964,24 @@ canvas.addEventListener('pointermove', (e) => {
     }
     case 'marquee':
       preview = { ...boxRect(drag.start, p, false), tool: 'select' };
+      break;
+    case 'wallEnd': {
+      const q = snapWallPoint(p, e.shiftKey, drag.walls);
+      for (const { w, k } of drag.ends) { w['x' + k] = q.x; w['y' + k] = q.y; }
+      drag.moved = true;
+      scene.wallsRev++;
+      break;
+    }
+    case 'wallMove': {
+      const [dx, dy] = wallDelta(p.x - drag.start.x, p.y - drag.start.y, e.shiftKey);
+      if (!dx && !dy && !drag.moved) break;
+      for (const { w, c } of drag.items) Object.assign(w, { x1: c[0] + dx, y1: c[1] + dy, x2: c[2] + dx, y2: c[3] + dy });
+      drag.moved = true;
+      scene.wallsRev++;
+      break;
+    }
+    case 'shape':
+      drag.end = drag.shape === 'column' ? { x: p.x, y: p.y } : snapWallPoint(p, e.shiftKey);
       break;
     case 'brush':
       if (Math.hypot(p.x - drag.last.x, p.y - drag.last.y) * camera.scale < 3) break;
@@ -853,6 +1024,22 @@ canvas.addEventListener('pointerup', () => {
   canvas.style.cursor = '';
   if (!d) return;
   switch (d.kind) {
+    case 'wallEnd':
+    case 'wallMove':
+      if (d.moved) wallsChanged();
+      break;
+    case 'shape': {
+      const { start: a, end: b } = d;
+      const tiny = Math.hypot(b.x - a.x, b.y - a.y) * camera.scale < 6;
+      if (d.shape === 'arc') {
+        if (!tiny) arcDraft = { a, b };
+      } else if (d.shape === 'column') {
+        if (!tiny) addShape(circlePoints(a, Math.hypot(b.x - a.x, b.y - a.y)), true);
+      } else if (Math.abs(b.x - a.x) > 1 && Math.abs(b.y - a.y) > 1) {
+        addShape(rectPoints(a, b), true);
+      }
+      break;
+    }
     case 'move':
       if (d.moved) {
         for (const { o } of d.items) {
@@ -1007,8 +1194,9 @@ const HINTS = {
   hide: 'Paint to hide. [ and ] change brush size. Ctrl+Z undoes.',
   revealRect: 'Drag a box to reveal it.',
   hideRect: 'Drag a box to cover it with fog.',
-  wall: 'Click to add wall points (snaps to half-squares and wall ends; hold Shift for free placement). Double-click, Esc or right-click ends. Click a wall to select it.',
-  door: 'Click two points to place a door. Click a door’s icon with any other tool to open/close it.',
+  wall: 'Click to add wall points (snaps to half-squares and wall ends; Shift = free). Double-click, Esc or right-click ends. Click a wall to select and edit it; drag it or its yellow end points to move them.',
+  door: 'Click two points to place a door (or secret door, see “Draw as”). Click a door’s icon with any other tool to open/close it.',
+  shape: 'Column: drag from the centre. Block: drag corner to corner. Curved wall: drag from one end to the other, then move to bend it and click. Click a shape to select all of it (Alt-click: one segment).',
   template: 'Drag from the origin square corner to size and aim the template. Alt+wheel resizes, Shift+wheel rotates.',
   light: 'Click to place a light. Needs Darkness above 0 to be visible.',
   view: 'Drag to move what players see. Wheel zooms the player view.',
@@ -1019,11 +1207,16 @@ const HINTS = {
 
 function setTool(t) {
   if (t !== 'wall' && t !== 'door') chain = null;
+  if (t !== 'shape') arcDraft = null;
+  // keep "Draw as" consistent with the tool: doors for the Doors tool, walls otherwise
+  const k = $('wallKind');
+  if (t === 'door' && !isDoorKind(k.value)) k.value = 'door';
+  if ((t === 'wall' || t === 'shape') && isDoorKind(k.value)) k.value = 'wall';
   tool = t;
   document.querySelectorAll('#tools button').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
   canvas.style.cursor = { select: 'default', view: 'move' }[t] || 'crosshair';
   $('hint').textContent = HINTS[t] || '';
-  if ((t === 'wall' || t === 'door') && !$('showWalls').checked) { $('showWalls').checked = true; }
+  if (WALL_TOOLS.includes(t) && !$('showWalls').checked) { $('showWalls').checked = true; }
   redraw();
 }
 document.querySelectorAll('#tools button').forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
@@ -1042,7 +1235,7 @@ addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
   const keys = {
-    s: 'select', r: 'reveal', h: 'hide', R: 'revealRect', H: 'hideRect', w: 'wall', d: 'door',
+    s: 'select', r: 'reveal', h: 'hide', R: 'revealRect', H: 'hideRect', w: 'wall', d: 'door', o: 'shape',
     a: 'template', l: 'light', v: 'view', m: 'measure', p: 'ping',
   };
   if (keys[k]) return setTool(keys[k]);
@@ -1058,7 +1251,7 @@ addEventListener('keydown', (e) => {
   }
   if (k === 'Delete' || k === 'Backspace') return deleteSelection();
   if (k === 'Escape') {
-    if (chain) chain = null;
+    if (chain || arcDraft) { chain = null; arcDraft = null; }
     else select([]);
     redraw();
   }
@@ -1191,13 +1384,30 @@ $('visionEnabled').onchange = (e) => {
 $('visionExplore').onchange = (e) => { scene.vision.explore = e.target.checked; sendPatch({ vision: scene.vision }); updateExploration(); changed(); };
 $('showWalls').checked = pref('showWalls', true);
 $('showWalls').onchange = (e) => { setPref('showWalls', e.target.checked); redraw(); };
-$('wallToggleDoor').onclick = () => {
-  const w = scene.walls.find((x) => x.id === selectedWall);
-  if (!w) return flashHint('Pick the Walls tool and click a wall to select it first.');
-  w.door = w.door ? 0 : 1;
-  w.open = false;
-  wallsChanged();
+$('wallKind').onchange = (e) => {
+  const door = isDoorKind(e.target.value);
+  if (door && tool !== 'door') setTool('door');
+  else if (!door && tool === 'door') setTool('wall');
 };
+const selectedWallList = () => scene.walls.filter((w) => selWalls.has(w.id));
+function editSelectedWalls(fn) {
+  const walls = selectedWallList();
+  if (!walls.length) return;
+  walls.forEach(fn);
+  wallsChanged();
+}
+$('wSelKind').onchange = (e) => editSelectedWalls((w) => {
+  const K = WALL_KINDS[e.target.value];
+  // keep a one-way wall's chosen side when switching between wall types
+  Object.assign(w, K, { dir: K.dir ? w.dir || K.dir : 0 });
+  if (!w.door) w.open = false;
+});
+$('wSight').onchange = (e) => editSelectedWalls((w) => { w.sight = e.target.checked; });
+$('wLight').onchange = (e) => editSelectedWalls((w) => { w.light = e.target.checked; });
+$('wOneWay').onclick = () => editSelectedWalls((w) => { w.dir ||= 1; });
+$('wFlip').onclick = () => editSelectedWalls((w) => { w.dir = w.dir === 1 ? 2 : 1; });
+$('wBothWays').onclick = () => editSelectedWalls((w) => { w.dir = 0; });
+$('wDelete').onclick = () => deleteSelection();
 $('wallClear').onclick = () => {
   if (!scene.walls.length || !confirm(`Delete all ${scene.walls.length} walls and doors?`)) return;
   scene.walls = [];
@@ -1205,8 +1415,29 @@ $('wallClear').onclick = () => {
 };
 
 function syncWallUi() {
+  const count = (k) => scene.walls.filter((w) => wallKindOf(w) === k).length;
   const doors = scene.walls.filter((w) => w.door).length;
-  $('wallInfo').textContent = `${scene.walls.length - doors} walls, ${doors} doors.` + (scene.walls.length ? ' Click a door icon on the map to open/close it.' : ' Draw them with the Walls tool, or import a .dd2vtt / Foundry scene.');
+  const parts = [`${scene.walls.length - doors} walls`, `${doors} doors`];
+  for (const [k, label] of [['secret', 'secret'], ['window', 'windows'], ['oneway', 'one-way']]) if (count(k)) parts.push(`${count(k)} ${label}`);
+  $('wallInfo').textContent = parts.join(', ') + '.' + (scene.walls.length ? ' Click a door icon on the map to open/close it.' : ' Draw them with the Walls tool, or import a .dd2vtt / Foundry scene.');
+  // drop selected ids whose walls no longer exist (deleted, cleared, new scene)
+  for (const id of selWalls) if (!scene.walls.some((w) => w.id === id)) selWalls.delete(id);
+  const walls = selectedWallList();
+  $('wallEditor').hidden = !walls.length;
+  if (walls.length) {
+    const shapes = new Set(walls.map((w) => w.group).filter(Boolean)).size;
+    $('wallSelInfo').textContent = `${walls.length} segment${walls.length > 1 ? 's' : ''} selected` + (shapes ? ` (${shapes} shape${shapes > 1 ? 's' : ''})` : '') + '. Del deletes.';
+    const kinds = new Set(walls.map(wallKindOf));
+    $('wSelKind').value = kinds.size === 1 ? [...kinds][0] : '';
+    const tri = (el, vals) => {
+      el.indeterminate = vals.some(Boolean) && !vals.every(Boolean);
+      el.checked = vals.every(Boolean);
+    };
+    tri($('wSight'), walls.map((w) => w.sight !== false));
+    tri($('wLight'), walls.map((w) => (w.light ?? w.sight) !== false));
+    $('wFlip').disabled = !walls.some((w) => w.dir);
+  }
+  redraw();
   $('visionEnabled').checked = scene.vision.enabled;
   $('visionExplore').checked = scene.vision.explore;
 }
@@ -1455,20 +1686,31 @@ function overlay(c, px) {
     c.stroke();
     c.restore();
   }
-  if (tool === 'wall' || tool === 'door') {
+  if (WALL_TOOLS.includes(tool) && drag?.kind !== 'wallEnd' && drag?.kind !== 'wallMove') {
     const q = snapWallPoint(mouseMap, false);
+    const kind = tool === 'shape' && isDoorKind($('wallKind').value) ? 'wall' : $('wallKind').value;
     c.save();
     c.fillStyle = '#ffd34d';
     c.beginPath();
     c.arc(q.x, q.y, 4 * px, 0, Math.PI * 2);
     c.fill();
-    if (chain) {
-      c.strokeStyle = chain.door ? '#ff9f43' : '#ffd34d';
-      c.lineWidth = 3 * px;
-      c.setLineDash([8 * px, 5 * px]);
-      c.beginPath();
-      c.moveTo(chain.x, chain.y);
-      c.lineTo(q.x, q.y);
+    c.strokeStyle = wallColor({ ...WALL_KINDS[kind] });
+    c.lineWidth = 3 * px;
+    c.setLineDash([8 * px, 5 * px]);
+    c.beginPath();
+    let pts = null, closed = false;
+    if (chain) pts = [chain, q];
+    else if (arcDraft) pts = arcPoints(arcDraft.a, arcDraft.b, mouseMap) || [arcDraft.a, arcDraft.b];
+    else if (drag?.kind === 'shape') {
+      const { start: a, end: b } = drag;
+      if (drag.shape === 'column') { pts = circlePoints(a, Math.max(1, Math.hypot(b.x - a.x, b.y - a.y))); closed = true; }
+      else if (drag.shape === 'block') { pts = rectPoints(a, b); closed = true; }
+      else pts = [a, b];
+    }
+    if (pts) {
+      c.moveTo(pts[0].x, pts[0].y);
+      for (const pt of pts.slice(1)) c.lineTo(pt.x, pt.y);
+      if (closed) c.closePath();
       c.stroke();
     }
     c.restore();
@@ -1484,7 +1726,7 @@ function frame() {
     render(ctx, viewSize.w, viewSize.h, scene, {
       role: 'gm', camera, images, fog, time: now,
       fogAlpha: Number($('fogAlpha').value),
-      selected: sel, selectedWall, showWalls: $('showWalls').checked || tool === 'wall' || tool === 'door',
+      selected: sel, selectedWalls: selWalls, showWalls: $('showWalls').checked || WALL_TOOLS.includes(tool),
       pings, measureLine, overlay,
       playerRect: scene.map && playerConnected ? pcam.corners(playerSize.w, playerSize.h) : null,
     });

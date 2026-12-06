@@ -23,7 +23,7 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
 - **Universal VTT** files (`.dd2vtt`, `.uvtt`, `.df2vtt`) from Dungeondraft, DungeonFog and others.
   Imports the grid size, walls, doors and light sources.
 - **Foundry VTT scenes**: in Foundry, right-click a scene → *Export Data*, then use **Import Foundry scene…**.
-  Brings in the walls, doors, lights, tiles (overhead tiles become roofs), tokens, grid, darkness and token-vision setting.
+  Brings in the walls (including windows, one-way walls and secret doors), doors, lights, tiles (overhead tiles become roofs), tokens, grid, darkness and token-vision setting.
   Images are read from your Foundry `Data` folder (auto-detected, or set it via *Change…*). Otherwise select
   the .json together with its image files, or drop them on the window all at once.
 
@@ -61,6 +61,16 @@ and the fog brush and boxes can reveal whole hexes.
 
 ### Walls, doors & dynamic vision
 - Draw **walls** (W) and **doors** (D). Points snap to half-squares and existing wall ends (Shift for free placement).
+- **Draw as** (in *Walls & vision*) picks what you draw: wall, **window** (vision and light pass through),
+  **one-way wall**, door or **secret door**.
+- **Shapes** (O) draws whole outlines at once: a round **column** (drag from the centre), a **block** (drag corner
+  to corner) or a **curved wall** (drag from one end to the other, then move the mouse to bend it and click).
+- **Editing**: click a wall with the Walls, Doors, Shapes or Select tool to select it (a shape selects all of its
+  segments; Alt-click picks one segment, Shift-click adds more). Then, in *Walls & vision*, change its type,
+  whether it blocks vision and/or light, and make it one-way or flip its side. Drag a selected wall to move it,
+  or drag its yellow end points; walls joined at that point move with it. Del deletes.
+- One-way walls show an arrow: vision and light pass in the arrow's direction and are blocked coming back.
+  Secret doors are purple and only shown to the GM, like every door control.
 - Click a door's icon with any other tool to open or close it.
 - Turn on **Dynamic vision** and the player screen shows only what PC tokens can see. Explored areas stay dimmed,
   and monsters out of line of sight are hidden automatically. Per-token “Has vision” decides who counts as a PC.
@@ -79,7 +89,8 @@ and the fog brush and boxes can reveal whole hexes.
 |---|---|
 | S / R / H | Select / Reveal brush / Hide brush |
 | Shift+R / Shift+H | Reveal box / Hide box |
-| W / D / A / L | Walls / Doors / Templates / Lights |
+| W / D / O | Walls / Doors / Wall shapes |
+| A / L | Templates / Lights |
 | V / M / P | Player view / Measure / Ping |
 | T | Toggle selected tokens/effects visible to players |
 | Esc | Finish wall chain / clear selection |
