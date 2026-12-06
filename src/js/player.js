@@ -7,6 +7,7 @@ const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
 const blackoutEl = document.getElementById('blackout');
 const waitingEl = document.getElementById('waiting');
+const measureBarEl = document.getElementById('measureBar');
 const net = createTransport('player');
 const cover = new CoverLayer(document.getElementById('cover'));
 const coverImage = (c) => (c?.assetId ? images.get(c.assetId) : null);
@@ -34,9 +35,27 @@ async function addAsset(id, asset) {
   dirty = true;
 }
 
-function setView(v) {
-  Object.assign(camera, { cx: v.cx, cy: v.cy, scale: v.scale, rot: v.rot });
+// The camera glides to each new view so moving the player view slides the map instead of jumping.
+let viewTarget = null;
+function setView(v, snap = false) {
+  const far = Math.hypot(v.cx - camera.cx, v.cy - camera.cy) * v.scale > 3 * Math.hypot(innerWidth, innerHeight);
+  viewTarget = { cx: v.cx, cy: v.cy, scale: v.scale };
+  camera.rot = v.rot;
+  if (snap || far || !viewTarget.scale) Object.assign(camera, viewTarget);
   dirty = true;
+}
+
+function easeView(dt) {
+  if (!viewTarget) return false;
+  const k = 1 - Math.exp(-dt / 90); // ~90 ms time constant
+  let moving = false;
+  for (const key of ['cx', 'cy', 'scale']) {
+    const d = viewTarget[key] - camera[key];
+    const eps = key === 'scale' ? 1e-4 * viewTarget.scale : 0.05 / viewTarget.scale;
+    if (Math.abs(d) <= eps) camera[key] = viewTarget[key];
+    else { camera[key] += d * k; moving = true; }
+  }
+  return moving;
 }
 
 function setTokens(tokens) {
@@ -67,7 +86,7 @@ async function handle(msg) {
         if (msg.fog) await fog.loadBytes(msg.fog, scene.map.w, scene.map.h);
         else fog.reset(scene.map.w, scene.map.h, true);
       }
-      setView(scene.view);
+      setView(scene.view, true);
       blackoutEl.hidden = !msg.blackout;
       waitingEl.hidden = true;
       if (msg.coverShown) cover.show(scene.cover, coverImage(scene.cover), false);
@@ -113,6 +132,10 @@ async function handle(msg) {
     case 'blackout':
       blackoutEl.hidden = !msg.on;
       break;
+    case 'measureBar': // { show, len }: len in CSS px
+      measureBarEl.hidden = !msg.show;
+      if (msg.len) measureBarEl.style.setProperty('--len', `${msg.len}px`);
+      break;
   }
   dirty = true;
 }
@@ -125,13 +148,16 @@ function reportSize() {
 }
 new ResizeObserver(reportSize).observe(canvas);
 
+let lastFrame = performance.now();
 function frame() {
   const now = performance.now();
+  const gliding = easeView(Math.min(100, now - lastFrame));
+  lastFrame = now;
   pings = pings.filter((p) => now - p.t0 < 1600);
   ghosts = ghosts.filter((g) => now - g._t0 < FADE_MS);
   for (const [id, t0] of fadeIn) if (now - t0 > FADE_MS) fadeIn.delete(id);
   const fading = fadeIn.size || ghosts.length;
-  if (scene && (dirty || pings.length || fading || sceneAnimates(scene, images))) {
+  if (scene && (dirty || gliding || pings.length || fading || sceneAnimates(scene, images))) {
     const { w, h } = fitCanvas(canvas);
     for (const g of ghosts) g._alpha = 1 - (now - g._t0) / FADE_MS;
     render(ctx, w, h, scene, {

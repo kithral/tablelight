@@ -99,9 +99,23 @@
         <button id="viewRotate" title="Rotate 90° — for a TV lying flat on the table">⟳ 90°</button>
       </div>
       <label class="check"><input type="checkbox" id="followGm"> Players follow my view</label>
-      <label class="field" title="The player screen's diagonal, as on the box (e.g. 42 for a 42-inch TV)">Player screen size (diagonal, inches)
+      <label class="field">Player screen size from
+        <select id="screenMethod">
+          <option value="diag">Diagonal (as on the box)</option>
+          <option value="bar">Measuring bar on the screen (most accurate)</option>
+        </select>
+      </label>
+      <label class="field" id="screenDiagWrap" title="The player screen's diagonal, as on the box (e.g. 42 for a 42-inch TV)">Diagonal (inches)
         <input type="number" id="screenDiag" min="5" max="300" step="0.1" placeholder="e.g. 42">
       </label>
+      <div id="screenBarWrap" hidden>
+        <div class="row">
+          <button id="measureBarBtn" title="Show a white bar on the player screen; measure it end to end with a tape measure">Show measuring bar</button>
+          <label class="field" title="Length of the white bar on the player screen, end tick to end tick">Bar measures (in)
+            <input type="number" id="barInches" min="1" max="200" step="0.01" placeholder="e.g. 30.5">
+          </label>
+        </div>
+      </div>
       <label class="check" title="Each grid square is exactly 1 inch on the player screen, so standard minis fit"><input type="checkbox" id="lockInch"> 1-inch grid squares (for minis)</label>
       <p class="muted small" id="screenInfo"></p>
       <div class="row">

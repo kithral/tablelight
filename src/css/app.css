@@ -18,6 +18,14 @@ body.player.idle { cursor: none; }
 .player-msg small { font-size: 15px; color: #555; }
 #blackout { position: fixed; inset: 0; background: #000; }
 canvas#cover { position: fixed; inset: 0; width: 100%; height: 100%; }
+/* Screen measuring bar: exactly --len CSS px long, ends marked with ticks */
+#measureBar { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; z-index: 10; }
+#measureBar[hidden] { display: none; }
+#measureBar .bar { width: var(--len, 80vw); height: 6px; background: #fff; position: relative; box-sizing: border-box; }
+#measureBar .bar::before, #measureBar .bar::after { content: ''; position: absolute; top: -40px; width: 2px; height: 86px; background: #fff; }
+#measureBar .bar::before { left: 0; }
+#measureBar .bar::after { right: 0; }
+#measureBar p { color: #ddd; font: 600 22px system-ui, sans-serif; margin: 0; }
 .status.cover { background: #4a2a10; color: #ffc27a; }
 
 /* ---------- GM layout ---------- */

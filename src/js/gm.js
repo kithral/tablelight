@@ -776,10 +776,15 @@ function matchPlayerToGm() {
 }
 
 // Player screen pixels (CSS px, which is what the view scale uses) per physical inch.
+// From the measuring bar (physical px per inch, stored) or from the stated diagonal.
 function playerPxPerInch() {
+  if (!playerScreen) return null;
+  if (pref('screenMethod', 'diag') === 'bar') {
+    const ppi = Number(pref('screenPpi', 0));
+    return ppi ? ppi / playerScreen.dpr : null;
+  }
   const diag = Number(pref('screenDiag', 0));
-  if (!diag || !playerScreen) return null;
-  return Math.hypot(playerScreen.w, playerScreen.h) / diag / playerScreen.dpr;
+  return diag ? Math.hypot(playerScreen.w, playerScreen.h) / diag / playerScreen.dpr : null;
 }
 
 // With "1-inch grid squares" on, keep the square size matched to the player screen.
@@ -800,18 +805,52 @@ function syncScreenUi() {
   $('lockInch').checked = !!scene.view.lockInch;
   $('lockCellPx').value = scene.view.lockCellPx || '';
   const ppi = playerPxPerInch();
-  const diag = Number(pref('screenDiag', 0));
+  const bar = pref('screenMethod', 'diag') === 'bar';
+  $('screenMethod').value = bar ? 'bar' : 'diag';
+  $('screenDiagWrap').hidden = bar;
+  $('screenBarWrap').hidden = !bar;
+  $('measureBarBtn').textContent = measureBarShown ? 'Hide measuring bar' : 'Show measuring bar';
   let text;
   if (!playerScreen) text = 'Open the player display (fullscreen on the TV) to detect its resolution.';
   else {
     text = `Player screen: ${playerScreen.w}×${playerScreen.h} px` + (playerScreen.dpr !== 1 ? ` (scaling ${Math.round(playerScreen.dpr * 100)}%)` : '');
-    text += ppi ? `, ${diag}″ → ${(ppi * playerScreen.dpr).toFixed(1)} pixels per inch.` : '. Enter its size to get 1-inch squares.';
+    const from = bar ? 'measured' : `${pref('screenDiag', 0)}″`;
+    text += ppi ? `, ${from} → ${(ppi * playerScreen.dpr).toFixed(1)} pixels per inch.`
+      : bar ? '. Show the measuring bar and enter its length.' : '. Enter its size to get 1-inch squares.';
   }
   if (scene.view.lockInch && !ppi) text += ' 1-inch squares will apply once both are known.';
   $('screenInfo').textContent = text;
 }
 
 $('screenDiag').value = pref('screenDiag', '') || '';
+let measureBarShown = false;
+let measureBarLen = 0; // CSS px on the player screen
+$('screenMethod').onchange = (e) => {
+  setPref('screenMethod', e.target.value);
+  if (e.target.value !== 'bar' && measureBarShown) toggleMeasureBar();
+  updateInchLock();
+  syncScreenUi();
+};
+function toggleMeasureBar() {
+  if (!playerConnected) return flashHint('Open the player display first.');
+  measureBarShown = !measureBarShown;
+  // 90% of the screen width, in whole CSS px, so the bar is long (more accurate) but fits
+  measureBarLen = Math.floor(playerSize.w * 0.9);
+  send({ t: 'measureBar', show: measureBarShown, len: measureBarLen });
+  syncScreenUi();
+}
+$('measureBarBtn').onclick = toggleMeasureBar;
+$('barInches').onchange = (e) => {
+  const inches = Number(e.target.value);
+  e.target.value = '';
+  if (!(inches > 0)) return;
+  if (!measureBarShown || !playerScreen) return flashHint('Show the measuring bar on the player screen first, then measure it.');
+  setPref('screenPpi', (measureBarLen * playerScreen.dpr) / inches); // physical px per inch
+  toggleMeasureBar();
+  updateInchLock();
+  syncScreenUi();
+  flashHint(`Player screen measured: ${(measureBarLen * playerScreen.dpr / inches).toFixed(1)} pixels per inch.`, 5000);
+};
 $('screenDiag').onchange = (e) => {
   const v = Number(e.target.value);
   setPref('screenDiag', v > 0 ? v : 0);
@@ -834,15 +873,19 @@ $('lockInch').onchange = (e) => {
 $('squareMeasured').onchange = (e) => {
   const m = Number(e.target.value);
   e.target.value = '';
-  const diag = Number(pref('screenDiag', 0));
   if (!(m > 0)) return;
-  if (!diag || !scene.view.lockInch) return flashHint('Turn on 1-inch grid squares (with the screen size set) before the ruler check.');
-  const next = Math.round(diag * m * 100) / 100;
-  setPref('screenDiag', next);
-  $('screenDiag').value = next;
+  if (!playerPxPerInch() || !scene.view.lockInch) return flashHint('Turn on 1-inch grid squares (with the screen size set) before the ruler check.');
+  if (pref('screenMethod', 'diag') === 'bar') {
+    setPref('screenPpi', Number(pref('screenPpi', 0)) / m);
+    flashHint(`Screen corrected by ${m}″. Measure again to check.`, 5000);
+  } else {
+    const next = Math.round(Number(pref('screenDiag', 0)) * m * 100) / 100;
+    setPref('screenDiag', next);
+    $('screenDiag').value = next;
+    flashHint(`Screen size corrected to ${next}″. Measure again to check.`, 5000);
+  }
   updateInchLock();
   syncScreenUi();
-  flashHint(`Screen size corrected to ${next}″. Measure again to check.`, 5000);
 };
 
 function zoomPlayer(f) {
@@ -893,6 +936,11 @@ canvas.addEventListener('pointerdown', (e) => {
 
   switch (tool) {
     case 'select': {
+      if (onPlayerBoxEdge(p)) {
+        drag = { kind: 'view', start: p, cx: scene.view.cx, cy: scene.view.cy, fromBox: true };
+        canvas.style.cursor = 'grabbing';
+        break;
+      }
       const hit = hitObject(p);
       if (hit && e.altKey) { setHidden([hit], !hit.hidden); break; }
       if (hit && e.shiftKey) { toggleInSelection(hit.id); break; }
@@ -1029,6 +1077,7 @@ canvas.addEventListener('pointermove', (e) => {
   mouseMap = p;
   if (!drag) {
     if (['reveal', 'hide', ...WALL_TOOLS].includes(tool)) redraw();
+    if (tool === 'select' && !spaceDown) canvas.style.cursor = onPlayerBoxEdge(p) ? 'grab' : 'default';
     return;
   }
   switch (drag.kind) {
@@ -1180,7 +1229,7 @@ canvas.addEventListener('pointerup', () => {
       break;
     }
     case 'view':
-      if (!d.moved) { // a click: centre the player view there
+      if (!d.moved && !d.fromBox) { // a click: centre the player view there
         scene.view.cx = d.start.x;
         scene.view.cy = d.start.y;
         sendView();
@@ -1281,7 +1330,7 @@ async function importFile(file) {
 /* ---------- Tools & keyboard ---------- */
 
 const HINTS = {
-  select: 'Click to select, Shift-click or drag a box for several, Alt-click hides/reveals. T toggles visibility, Del deletes.',
+  select: 'Click to select, Shift-click or drag a box for several, Alt-click hides/reveals. T toggles visibility, Del deletes. Drag the blue player view box by its edge to move what players see.',
   reveal: 'Paint to reveal. [ and ] change brush size. Ctrl+Z undoes.',
   hide: 'Paint to hide. [ and ] change brush size. Ctrl+Z undoes.',
   revealRect: 'Drag a box to reveal it.',
@@ -1831,6 +1880,28 @@ function overlay(c, px) {
   }
 }
 
+// The player view box's corners on the GM map.
+function playerBoxCorners() {
+  return new Camera(scene.view.cx, scene.view.cy, scene.view.scale, scene.view.rot).corners(playerSize.w, playerSize.h);
+}
+
+// Is p on the player view box's edge (or its label), where the Select tool can grab it?
+function onPlayerBoxEdge(p) {
+  if (!scene.map) return false;
+  const c = playerBoxCorners();
+  const tol = 8 / camera.scale;
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4];
+    if (distToSegment(p.x, p.y, a.x, a.y, b.x, b.y) <= tol) return true;
+  }
+  // the "▲ player view" label just inside the top edge
+  const mx = (c[0].x + c[1].x) / 2, my = (c[0].y + c[1].y) / 2;
+  const cx = (c[0].x + c[2].x) / 2, cy = (c[0].y + c[2].y) / 2;
+  const len = Math.hypot(cx - mx, cy - my) || 1;
+  const lx = mx + ((cx - mx) / len) * 12 / camera.scale, ly = my + ((cy - my) / len) * 12 / camera.scale;
+  return Math.hypot(p.x - lx, p.y - ly) <= 90 / camera.scale;
+}
+
 // " · 36.6 × 20.6 squares (1″)": how much of the map fits on the player screen.
 function playerViewLabel() {
   const cell = scene.view.scale * scene.grid.size;
@@ -1846,13 +1917,12 @@ function frame() {
   pings = pings.filter((p) => now - p.t0 < 1600);
   if (dirty || pings.length || sceneAnimates(scene, images)) {
     viewSize = fitCanvas(canvas);
-    const pcam = new Camera(scene.view.cx, scene.view.cy, scene.view.scale, scene.view.rot);
     render(ctx, viewSize.w, viewSize.h, scene, {
       role: 'gm', camera, images, fog, time: now,
       fogAlpha: Number($('fogAlpha').value),
       selected: sel, selectedWalls: selWalls, showWalls: $('showWalls').checked || WALL_TOOLS.includes(tool),
       pings, measureLine, overlay,
-      playerRect: scene.map ? pcam.corners(playerSize.w, playerSize.h) : null,
+      playerRect: scene.map ? playerBoxCorners() : null,
       playerLabel: playerViewLabel(),
     });
     dirty = false;
