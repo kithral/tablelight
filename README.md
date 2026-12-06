@@ -59,12 +59,17 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
 Your own effects, kept once and usable in every scene (*Effects library* panel):
 - **+ Add files…** or **+ Add folder…**: images, animated GIFs and videos. Transparent `.webm` works best
   (e.g. JB2A-style effect packs). With a folder, subfolder names become categories (`Fire`, `Magic / Circles`).
+- **+ Link folder (no copying)…** (desktop app): use a big pack such as an unzipped JB2A module where it sits on
+  disk. Linking 2,000 effects takes seconds; thumbnails are made as you scroll and then kept. Folders are rescanned
+  at start-up (or with ⟳), so new files appear and deleted ones go. ✕ unlinks a folder without touching its files.
+  For JB2A, link its `Library` folder: categories become e.g. `3rd Level / Fireball`.
 - **To library** (in the effect editor) saves an effect already on the map, with its size, blend, layer and opacity.
 - **Place**: click an effect, then click the map (Shift-click places several, Esc stops), or drag it onto the map.
 - Select an effect in the library to rename it, set its category and its default size (in squares), opacity,
-  layer and blend. Search matches names and categories.
-- **Export library… / Import library…** move it to another computer as one `.tlib.json` file. Very large packs
-  (hundreds of MB) are better added with **+ Add folder…** on each computer.
+  layer and blend (also for linked effects; kept when the folder is rescanned). Search matches every word in
+  names and categories (`fireball orange`), and the menu next to it shows one folder or only added effects.
+- **Export library… / Import library…** move added effects to another computer as one `.tlib.json` file.
+  Linked folders aren't exported: link the same pack on the other computer.
 
 Each scene keeps its own copy of the effects placed in it, so scenes still export and load on their own.
 

@@ -4,8 +4,9 @@ const DB_NAME = 'tabletop-map';
 const STORE = 'scenes';
 const LIBRARY = 'library'; // effects library, shared by every scene (DB version 2)
 
+let dbPromise = null;
 function openDb() {
-  return new Promise((resolve, reject) => {
+  dbPromise ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -13,8 +14,9 @@ function openDb() {
       if (!db.objectStoreNames.contains(LIBRARY)) db.createObjectStore(LIBRARY, { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onerror = () => { dbPromise = null; reject(req.error); };
   });
+  return dbPromise;
 }
 
 async function tx(mode, fn, store = STORE) {
@@ -22,7 +24,7 @@ async function tx(mode, fn, store = STORE) {
   return new Promise((resolve, reject) => {
     const t = db.transaction(store, mode);
     const result = fn(t.objectStore(store));
-    t.oncomplete = () => resolve(result.result);
+    t.oncomplete = () => resolve(result?.result);
     t.onerror = () => reject(t.error);
   });
 }
@@ -76,6 +78,7 @@ export function usedAssetIds(scene) {
 /* ---------- Effects library ---------- */
 
 // record: { id, name, category, mime, blob, thumb (data URL), added,
+//           link: { folder, rel } instead of blob for a file in a linked folder (desktop app only),
 //           defaults: { size (grid squares wide), blend, layer, opacity } }
 export async function listLibrary() {
   const all = await tx('readonly', (s) => s.getAll(), LIBRARY);
@@ -83,6 +86,8 @@ export async function listLibrary() {
 }
 export const putLibraryItem = (rec) => tx('readwrite', (s) => s.put(rec), LIBRARY);
 export const deleteLibraryItem = (id) => tx('readwrite', (s) => s.delete(id), LIBRARY);
+export const putLibraryItems = (recs) => tx('readwrite', (s) => { for (const r of recs) s.put(r); }, LIBRARY);
+export const deleteLibraryItems = (ids) => tx('readwrite', (s) => { for (const id of ids) s.delete(id); }, LIBRARY);
 
 export async function exportLibrary(items) {
   const data = {

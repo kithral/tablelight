@@ -259,8 +259,16 @@
         <label class="btn" title="Add images, animated GIFs or videos (.webm with transparency works best) to the library">+ Add files…<input type="file" id="libFiles" accept="image/*,video/webm,video/mp4" multiple hidden></label>
         <label class="btn" title="Add every image and video in a folder (e.g. an effects pack); subfolder names become categories">+ Add folder…<input type="file" id="libFolder" webkitdirectory multiple hidden></label>
       </div>
-      <input type="search" id="libSearch" placeholder="Search name or category…" style="width: 100%">
+      <div id="libLinkWrap" hidden>
+        <button id="libLink" style="width: 100%" title="Use a folder of effects where it is (e.g. an unzipped JB2A pack) without copying it. New files appear when you rescan.">+ Link folder (no copying)…</button>
+        <ul id="libFolders" class="list"></ul>
+      </div>
+      <div class="row">
+        <input type="search" id="libSearch" placeholder="Search…" style="flex: 2; min-width: 0">
+        <select id="libSource" title="Show effects from" style="flex: 1; min-width: 0"><option value="">All</option><option value="own">Added</option></select>
+      </div>
       <div id="libGrid" class="lib-grid"></div>
+      <p class="muted small" id="libMore" hidden></p>
       <p class="muted small" id="libEmpty">The library is empty. Add files, or select an effect on the map and click “To library”.</p>
       <div id="libEditor" hidden>
         <div class="row">

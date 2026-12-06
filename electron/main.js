@@ -118,6 +118,63 @@ async function findFoundryDir() {
   return null;
 }
 
+/* ---------- Linked effect folders (read-only, for the effects library) ---------- */
+// Only folders the GM picked in the folder dialog are readable; the list lives in userData.
+
+const linksFile = () => path.join(app.getPath('userData'), 'linked-folders.json');
+let links = null; // [{ id, path }]
+
+async function loadLinks() {
+  if (!links) {
+    try { links = JSON.parse(await fs.readFile(linksFile(), 'utf8')).filter((l) => l && l.id && l.path); }
+    catch { links = []; }
+  }
+  return links;
+}
+const saveLinks = () => fs.writeFile(linksFile(), JSON.stringify(links, null, 1));
+
+async function listLinks() {
+  return Promise.all((await loadLinks()).map(async (l) => {
+    let exists = false;
+    try { exists = (await fs.stat(l.path)).isDirectory(); } catch { /* missing */ }
+    return { ...l, exists };
+  }));
+}
+
+const MAX_SCAN = 50000;
+async function scanLink(id) {
+  const link = (await loadLinks()).find((l) => l.id === id);
+  if (!link) return null;
+  const out = [];
+  async function walk(dir, rel) {
+    let entries;
+    try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (out.length >= MAX_SCAN || e.name.startsWith('.')) continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(path.join(dir, e.name), r);
+      else if (e.isFile() && MIME[path.extname(e.name).toLowerCase()] && path.extname(e.name).toLowerCase() !== '.svg') out.push(r);
+    }
+  }
+  await walk(link.path, '');
+  return out.sort();
+}
+
+async function readLinked(id, rel) {
+  const link = (await loadLinks()).find((l) => l.id === id);
+  if (!link || typeof rel !== 'string') return null;
+  const mime = MIME[path.extname(rel).toLowerCase()];
+  const base = path.normalize(link.path);
+  const file = path.normalize(path.join(base, rel));
+  if (!mime || !file.startsWith(base + path.sep)) return null;
+  try {
+    const buf = await fs.readFile(file);
+    return { mime, bytes: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+  } catch {
+    return null;
+  }
+}
+
 app.whenReady().then(() => {
   protocol.handle('app', (req) => {
     const { pathname } = new URL(req.url);
@@ -141,6 +198,28 @@ app.whenReady().then(() => {
       title: 'Choose your Foundry VTT "Data" folder', properties: ['openDirectory'],
     });
     return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle('lib-folders', () => listLinks());
+  ipcMain.handle('lib-scan', (_e, id) => scanLink(id));
+  ipcMain.handle('lib-read', (_e, id, rel) => readLinked(id, rel));
+  ipcMain.handle('lib-unlink', async (_e, id) => {
+    links = (await loadLinks()).filter((l) => l.id !== id);
+    await saveLinks();
+  });
+  ipcMain.handle('lib-link', async (e) => {
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: 'Link an effects folder (e.g. an unzipped JB2A pack)', properties: ['openDirectory'],
+    });
+    if (r.canceled) return null;
+    const p = path.normalize(r.filePaths[0]);
+    await loadLinks();
+    let link = links.find((l) => l.path === p);
+    if (!link) {
+      link = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), path: p };
+      links.push(link);
+      await saveLinks();
+    }
+    return link;
   });
   ipcMain.handle('toggle-fullscreen', (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);

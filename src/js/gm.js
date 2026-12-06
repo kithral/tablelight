@@ -449,9 +449,14 @@ let library = []; // records from storage.listLibrary()
 let libSel = null; // id of the library item shown in the editor
 let libArmed = null; // { item, media } while placing with a click
 const libMedia = new Map(); // library id -> decoded media, for the placement preview
+let linkedFolders = []; // desktop app: [{ id, path, exists }]
+const LIB_SHOW = 240; // tiles rendered at once; search narrows the rest
 
 const guessBlend = (name) => (/fire|glow|light|magic|spark|flame|portal|aura|lightning/i.test(name) ? 'screen' : 'source-over');
-const tidyName = (file) => file.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+// "Fireball_01_Regular_Orange_800x800.webm" -> "Fireball 01 Regular Orange"
+const tidyName = (file) => file.replace(/\.[^.]+$/, '').replace(/_\d+x\d+$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+const tidyCategory = (parts) => parts.map((p) => p.replace(/[_]+/g, ' ').trim()).filter(Boolean).join(' / ');
+const folderName = (p) => p.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ') || p; // "JB2A_DnD5e / Library"
 
 // Small square thumbnail (data URL) of an image or a frame from a third of the way into a video.
 async function makeThumb(media) {
@@ -482,6 +487,14 @@ async function addToLibrary({ name, mime, bytes, defaults, category = '' }) {
   return rec;
 }
 
+// The file of a library item: stored in the library, or read from its linked folder.
+async function libraryAsset(item) {
+  if (!item.link) return { mime: item.mime, bytes: await item.blob.arrayBuffer() };
+  const a = window.tabletop?.libRead ? await window.tabletop.libRead(item.link.folder, item.link.rel) : null;
+  if (!a) throw new Error(`“${item.link.rel}” was not found in its linked folder. Was it moved? Try Rescan.`);
+  return a;
+}
+
 // Add image/video files; with a folder, the subfolder path becomes the category.
 async function addLibraryFiles(files) {
   const media = files.filter((f) => /^(image|video)\//.test(f.type || guessMime(f.name)) || /\.(webm|mp4|m4v|png|jpe?g|webp|gif)$/i.test(f.name));
@@ -492,7 +505,7 @@ async function addLibraryFiles(files) {
     const parts = (f.webkitRelativePath || '').split('/').slice(1, -1); // drop the chosen folder and the file name
     try {
       const a = await fileAsset(f);
-      last = await addToLibrary({ name: tidyName(f.name), category: parts.join(' / '), ...a });
+      last = await addToLibrary({ name: tidyName(f.name), category: tidyCategory(parts), ...a });
     } catch (err) {
       failed++;
       console.warn('library', f.name, err);
@@ -502,25 +515,167 @@ async function addLibraryFiles(files) {
   flashHint(`Added ${n - failed} effect${n - failed === 1 ? '' : 's'} to the library` + (failed ? ` (${failed} could not be read).` : '.'), 6000);
 }
 
+/* Linked folders (desktop app): the library keeps only a reference, the name/category and defaults.
+   Record ids are stable per folder + path, so a rescan keeps the GM's edits. */
+const linkedId = (folder, rel) => `lnk:${folder}:${rel}`;
+
+async function syncLinkedFolder(folder) {
+  const rels = await window.tabletop.libScan(folder.id);
+  if (!rels) return { added: 0, removed: 0 };
+  const have = new Map(library.filter((x) => x.link?.folder === folder.id).map((x) => [x.id, x]));
+  const seen = new Set();
+  const fresh = [];
+  for (const rel of rels) {
+    const id = linkedId(folder.id, rel);
+    seen.add(id);
+    if (have.has(id)) continue;
+    const parts = rel.split('/');
+    const file = parts.pop();
+    const name = tidyName(file);
+    fresh.push({
+      id, name, category: tidyCategory(parts), mime: guessMime(file), link: { folder: folder.id, rel },
+      thumb: null, added: Date.now(), defaults: { size: 3, blend: guessBlend(rel), layer: 'below', opacity: 1 },
+    });
+  }
+  const gone = [...have.keys()].filter((id) => !seen.has(id));
+  if (fresh.length) await store.putLibraryItems(fresh);
+  if (gone.length) await store.deleteLibraryItems(gone);
+  return { added: fresh.length, removed: gone.length };
+}
+
+async function refreshLinkedFolders({ rescan = false } = {}) {
+  if (!window.tabletop?.libFolders) return;
+  $('libLinkWrap').hidden = false;
+  linkedFolders = await window.tabletop.libFolders();
+  if (rescan) {
+    library = await store.listLibrary();
+    for (const f of linkedFolders) if (f.exists) await syncLinkedFolder(f);
+  }
+  renderLinkedFolders();
+}
+
+function renderLinkedFolders() {
+  const count = (id) => library.filter((x) => x.link?.folder === id).length;
+  $('libFolders').replaceChildren(...linkedFolders.map((f) => {
+    const li = document.createElement('li');
+    li.title = f.path;
+    const label = document.createElement('span');
+    label.style.flex = '1';
+    label.textContent = `📁 ${folderName(f.path)} · ${f.exists ? `${count(f.id)} effects` : 'folder missing'}`;
+    if (!f.exists) label.style.color = '#ff8a8a';
+    const rescan = Object.assign(document.createElement('button'), { textContent: '⟳', title: 'Rescan for new or removed files' });
+    rescan.onclick = async (e) => {
+      e.stopPropagation();
+      flashHint(`Scanning ${folderName(f.path)}…`, 60000);
+      await refreshLinkedFolders();
+      const cur = linkedFolders.find((x) => x.id === f.id);
+      if (!cur?.exists) return flashHint(`${f.path} can't be found.`, 6000);
+      library = await store.listLibrary();
+      const r = await syncLinkedFolder(cur);
+      await refreshLibrary();
+      flashHint(`${folderName(f.path)}: ${r.added} new, ${r.removed} removed.`, 5000);
+    };
+    const unlink = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Unlink this folder (the files are not touched; effects already placed on maps stay)' });
+    unlink.onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm(`Unlink ${f.path}?\nIts ${count(f.id)} effects leave the library. The files themselves are not touched, and effects already placed on maps stay.`)) return;
+      await store.deleteLibraryItems(library.filter((x) => x.link?.folder === f.id).map((x) => x.id));
+      await window.tabletop.libUnlink(f.id);
+      await refreshLinkedFolders();
+      await refreshLibrary();
+    };
+    li.append(label, rescan, unlink);
+    return li;
+  }));
+  const src = $('libSource');
+  const keep = src.value;
+  src.replaceChildren(
+    Object.assign(document.createElement('option'), { value: '', textContent: 'All' }),
+    Object.assign(document.createElement('option'), { value: 'own', textContent: 'Added' }),
+    ...linkedFolders.map((f) => Object.assign(document.createElement('option'), { value: f.id, textContent: folderName(f.path) })),
+  );
+  src.value = [...src.options].some((o) => o.value === keep) ? keep : '';
+}
+
+$('libLink').onclick = async () => {
+  const f = await window.tabletop.libLink();
+  if (!f) return;
+  flashHint(`Scanning ${folderName(f.path)}…`, 60000);
+  library = await store.listLibrary();
+  const r = await syncLinkedFolder(f);
+  await refreshLinkedFolders();
+  $('libSource').value = f.id;
+  await refreshLibrary();
+  flashHint(r.added ? `Linked ${folderName(f.path)}: ${r.added} effects. Thumbnails appear as you scroll.` : `No images or videos found in ${f.path}.`, 6000);
+};
+
+// Thumbnails for linked effects are made when their tile scrolls into view, then kept.
+const thumbQueue = [];
+const thumbBusy = new Set();
+const thumbFailed = new Set();
+let thumbWorkers = 0;
+function queueThumb(item, img) {
+  if (item.thumb || thumbBusy.has(item.id) || thumbFailed.has(item.id)) return;
+  thumbBusy.add(item.id);
+  thumbQueue.push({ item, img });
+  while (thumbWorkers < 2 && thumbQueue.length) runThumbs();
+}
+async function runThumbs() {
+  thumbWorkers++;
+  while (thumbQueue.length) {
+    const { item, img } = thumbQueue.shift();
+    try {
+      const media = await decodeMedia(await libraryAsset(item));
+      item.thumb = await makeThumb(media);
+      disposeMedia(media);
+      await store.putLibraryItem(item);
+      if (img.isConnected) img.src = item.thumb;
+    } catch (err) {
+      thumbFailed.add(item.id);
+      img.closest('.lib-tile')?.classList.add('broken');
+      console.warn('thumbnail', item.link?.rel, err);
+    }
+    thumbBusy.delete(item.id);
+  }
+  thumbWorkers--;
+}
+const thumbObserver = new IntersectionObserver((entries) => {
+  for (const en of entries) {
+    if (!en.isIntersecting) continue;
+    thumbObserver.unobserve(en.target);
+    const it = library.find((x) => x.id === en.target.dataset.id);
+    if (it) queueThumb(it, en.target.querySelector('img'));
+  }
+}, { root: $('libGrid'), rootMargin: '200px' });
+
 async function refreshLibrary(selectId) {
   library = await store.listLibrary();
   if (selectId !== undefined) libSel = selectId;
   if (libSel && !library.some((x) => x.id === libSel)) libSel = null;
   renderLibrary();
+  renderLinkedFolders();
 }
 
 function renderLibrary() {
   const q = $('libSearch').value.trim().toLowerCase();
-  const items = library.filter((x) => !q || `${x.name} ${x.category || ''}`.toLowerCase().includes(q));
-  $('libGrid').replaceChildren(...items.map((x) => {
+  const terms = q.split(/\s+/).filter(Boolean);
+  const src = $('libSource').value;
+  const items = library.filter((x) => {
+    if (src === 'own' ? x.link : src && x.link?.folder !== src) return false;
+    const hay = `${x.name} ${x.category || ''}`.toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  });
+  thumbObserver.disconnect();
+  $('libGrid').replaceChildren(...items.slice(0, LIB_SHOW).map((x) => {
     const el = document.createElement('div');
-    el.className = 'lib-tile' + (x.id === libSel ? ' active' : '');
+    el.className = 'lib-tile' + (x.id === libSel ? ' active' : '') + (thumbFailed.has(x.id) ? ' broken' : '');
+    el.dataset.id = x.id;
     el.draggable = true;
-    el.title = `${x.name}${x.category ? ` (${x.category})` : ''}: click, then click the map to place. Or drag it onto the map.`;
+    el.title = `${x.name}${x.category ? ` (${x.category})` : ''}${x.link ? ' · linked' : ''}: click, then click the map to place. Or drag it onto the map.`;
     const img = document.createElement('img');
-    img.src = x.thumb;
     img.alt = '';
-    img.loading = 'lazy';
+    if (x.thumb) img.src = x.thumb;
+    else thumbObserver.observe(el);
     const name = document.createElement('span');
     name.textContent = x.name;
     el.append(img, name);
@@ -533,8 +688,10 @@ function renderLibrary() {
     el.ondragstart = (e) => { e.dataTransfer.setData('text/x-tablelight-lib', x.id); e.dataTransfer.effectAllowed = 'copy'; };
     return el;
   }));
+  $('libMore').hidden = items.length <= LIB_SHOW;
+  $('libMore').textContent = `Showing ${LIB_SHOW} of ${items.length}. Type in the search box to narrow it down (e.g. “fireball orange”).`;
   $('libEmpty').hidden = library.length > 0;
-  $('libCategories').replaceChildren(...[...new Set(library.map((x) => x.category).filter(Boolean))].map((c) => Object.assign(document.createElement('option'), { value: c })));
+  $('libCategories').replaceChildren(...[...new Set(library.map((x) => x.category).filter(Boolean))].slice(0, 500).map((c) => Object.assign(document.createElement('option'), { value: c })));
   const it = library.find((x) => x.id === libSel);
   $('libEditor').hidden = !it;
   if (it) {
@@ -544,18 +701,23 @@ function renderLibrary() {
     $('libOpacity').value = it.defaults.opacity;
     $('libLayer').value = it.defaults.layer;
     $('libBlend').value = it.defaults.blend;
+    $('libDelete').textContent = it.link ? 'Hide from library' : 'Remove from library';
   }
 }
 
 async function libraryMedia(item) {
-  if (!libMedia.has(item.id)) libMedia.set(item.id, await decodeMedia({ mime: item.mime, bytes: await item.blob.arrayBuffer() }));
+  if (!libMedia.has(item.id)) libMedia.set(item.id, await decodeMedia(await libraryAsset(item)));
   return libMedia.get(item.id);
 }
 
 // Click-to-place: the next click on the map places this effect.
 async function armLibrary(item) {
   if (!scene.map) return flashHint('Load a map first.');
-  libArmed = { item, media: await libraryMedia(item) };
+  try {
+    libArmed = { item, media: await libraryMedia(item) };
+  } catch (err) {
+    return flashHint(err.message, 6000);
+  }
   setTool('libPlace');
 }
 
@@ -564,7 +726,7 @@ async function armLibrary(item) {
 async function placeFromLibrary(item, at) {
   const assetId = 'lib-' + item.id;
   if (!assets.has(assetId)) {
-    const asset = { mime: item.mime, bytes: await item.blob.arrayBuffer() };
+    const asset = await libraryAsset(item);
     assets.set(assetId, asset);
     images.set(assetId, await decodeMedia(asset));
   }
@@ -593,10 +755,14 @@ libField('libOpacity', (it, el) => { it.defaults.opacity = Number(el.value); });
 libField('libLayer', (it, el) => { it.defaults.layer = el.value; });
 libField('libBlend', (it, el) => { it.defaults.blend = el.value; });
 $('libSearch').oninput = renderLibrary;
+$('libSource').onchange = renderLibrary;
 $('libPlace').onclick = () => { const it = library.find((x) => x.id === libSel); if (it) armLibrary(it); };
 $('libDelete').onclick = async () => {
   const it = library.find((x) => x.id === libSel);
-  if (!it || !confirm(`Remove “${it.name}” from the library? Effects already placed on maps stay.`)) return;
+  const msg = it?.link
+    ? `Remove “${it.name}” from the library? The file stays in its folder, and comes back if you rescan.`
+    : `Remove “${it?.name}” from the library? Effects already placed on maps stay.`;
+  if (!it || !confirm(msg)) return;
   await store.deleteLibraryItem(it.id);
   disposeMedia(libMedia.get(it.id));
   libMedia.delete(it.id);
@@ -622,9 +788,11 @@ $('eToLibrary').onclick = async () => {
   flashHint(`“${rec.name}” saved to the effects library.`);
 };
 $('libExport').onclick = async () => {
-  if (!library.length) return flashHint('The library is empty.');
+  const own = library.filter((x) => !x.link);
+  if (!own.length) return flashHint(library.length ? 'Only linked effects in the library: link the same folders on the other computer instead.' : 'The library is empty.', 6000);
   try {
-    await store.exportLibrary(library);
+    await store.exportLibrary(own);
+    if (own.length < library.length) flashHint(`Exported ${own.length} added effects. Linked folders aren't included: link them on the other computer too.`, 7000);
   } catch (err) {
     alert('Library export failed (it may be too large for one file): ' + err.message);
   }
@@ -636,7 +804,7 @@ $('libImport').onchange = async (e) => {
   try {
     const items = await store.importLibraryFile(f);
     const have = new Set(library.map((x) => x.id));
-    for (const it of items) await store.putLibraryItem(it); // same id = same effect: replaced, not duplicated
+    await store.putLibraryItems(items); // same id = same effect: replaced, not duplicated
     await refreshLibrary();
     flashHint(`Imported ${items.length} effects (${items.filter((x) => !have.has(x.id)).length} new).`, 5000);
   } catch (err) {
@@ -1307,7 +1475,7 @@ canvas.addEventListener('pointerdown', (e) => {
         if (e.shiftKey) return; // keep placing
         setTool('select');
         select([eff.id]);
-      });
+      }).catch((err) => flashHint(err.message, 6000));
       break;
   }
   redraw();
@@ -1575,7 +1743,9 @@ stage.addEventListener('drop', async (e) => {
   if (libId) {
     const it = library.find((x) => x.id === libId);
     if (!scene.map) return flashHint('Load a map first.');
-    if (it) select([(await placeFromLibrary(it, toMap(e))).id]);
+    if (it) {
+      try { select([(await placeFromLibrary(it, toMap(e))).id]); } catch (err) { flashHint(err.message, 6000); }
+    }
     return;
   }
   const files = [...e.dataTransfer.files];
@@ -2248,6 +2418,7 @@ canvas.addEventListener('pointerleave', () => { mouseMap = null; redraw(); });
   showFoundryDir();
   await refreshDisplays();
   await refreshLibrary().catch((err) => console.warn('library', err));
+  refreshLinkedFolders({ rescan: true }).then(() => refreshLibrary()).catch((err) => console.warn('linked folders', err));
   const list = await store.listScenes();
   const last = list.find((s) => s.id === pref('lastScene')) || list[0];
   if (last) await switchScene(last.id);
