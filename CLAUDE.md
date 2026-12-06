@@ -1,0 +1,44 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Tablelight: a battle-map display for in-person tabletop RPGs. The GM window (laptop) controls the scene; a separate player window (TV/projector/table screen) shows only what the GM sends. Plain HTML/Canvas/ES modules with **no build step, no bundler, no runtime npm dependencies**, inside a thin Electron shell. `README.md` documents user-facing features and shortcuts; keep it current when features change.
+
+## Commands
+
+```sh
+npm start              # Electron via XWayland (auto-places player window on 2nd display)
+npm run start:wayland  # native Wayland (player window must be dragged manually, F = fullscreen)
+npm run web            # no Electron: static server on http://localhost:8642/gm.html (PORT env overrides)
+```
+
+On Arch the system `electron` package suffices; otherwise `npm install` first. There are no tests, linter or build configured. Verify changes by running the app (the `web` mode is quickest; the player window opens from the GM UI).
+
+## Workflow
+
+Trunk-based: no `develop` branch. Each change goes on a short-lived branch off `main` (e.g. `feat/wall-editing`), into a PR, and is rebase-merged to `main` so the conventional commit messages land as-is. Commits reference a GitHub issue (`gh issue create` one if none exists).
+
+## Architecture
+
+**Two renderers, one scene model.** `src/js/board.js` holds the shared scene model (`emptyScene()`, grid/hex math, `Fog` mask class, `render()`), used by both `gm.js` (all editing/tools/UI) and `player.js` (passive display). `vision.js` computes wall/door line-of-sight polygons consumed by `board.js` rendering.
+
+**GM is authoritative; player is dumb.** The player never holds hidden data. `gm.js` filters before sending: `visibleTokens()`/`visibleEffects()` drop anything with `hidden`, and `playerScene()` builds the sanitized scene. Any new scene field that might be secret must be filtered there, not in the player.
+
+**Message protocol** (`{ t: <type>, ... }` objects):
+- GM → player: `full` (whole sanitized scene + assets + fog bytes), `assets` (incremental binaries, tracked via `sentAssets`), `objects`, `patch`, `fogop` (incremental brush/box op replayed on the player's `Fog`), `fogfull`, `view`, `ping`, `measure`, `blackout`, `cover`, `reveal`.
+- Player → GM: `hello`, `size` (player canvas dimensions, used to draw the player-view box on the GM map), `bye`; Electron main also emits `player-closed`.
+- Adding a new message type means handling it in the `switch (msg.t)` in `player.js` and, if it's state the player needs on reconnect, including it in `sendFull()`.
+
+**Transport** (`transport.js`): under Electron, `window.tabletop` (from `electron/preload.js`) relays messages through the main process (`ipcMain 'relay'`); in a plain browser it falls back to `BroadcastChannel('tabletop-map')`. Code must work in both modes. Electron-only features (display selection, Foundry `Data` folder reads via `foundryRead`/`foundryDir`/`chooseDir`) must degrade when `window.tabletop` is absent.
+
+**Electron main** (`electron/main.js`) serves `src/` over a privileged `app://local/` scheme so ES modules, fetch and IndexedDB behave like a normal origin. It manages the GM and player windows, display placement, and file access for Foundry imports. `tools/serve.js` is the equivalent for browser mode (`src/` only, path-traversal guarded).
+
+**Assets and persistence.** Binary media (map, token images, effect videos, cover image) live in an in-memory `assets` Map keyed by `assetId` (`{ mime, bytes }`); scene objects reference them by `assetId`. `storage.js` autosaves to IndexedDB (scene JSON + asset Blobs + fog bytes) and exports/imports a self-contained `.tmap.json` (base64 assets). When adding an object type that references media, update `usedAssetIds()` in `storage.js` and `playerAssetIds()` in `gm.js`.
+
+**Importers** (`importers.js`): Universal VTT (`.dd2vtt`/`.uvtt`/`.df2vtt`) and Foundry scene JSON exports, mapping walls/doors/lights/tiles/tokens/grid into the scene model. Foundry semantics were checked against Foundry v14 source; overhead tiles become `roof`-layer effects.
+
+**Walls** (`vision.js` header documents the shape): `sight`/`light` say what a segment blocks (`light` missing = same as `sight`, for old saves), `dir` makes it one-way using Foundry's side convention (`wallSide`), `door` 2 = secret door, and `group` ties together the segments of a column/block/curve drawn with the Shapes tool. Presets for the GM menus are `WALL_KINDS` in `gm.js`.
+
+**Grids**: `grid.type` is `'square' | 'hexRows'` (pointy-top) `| 'hexCols'` (flat-top); hex `size` is the flat-to-flat width and `(ox, oy)` is the centre of hex 0,0. Use the grid helpers in `board.js` (`snapToken`, `cellCenter`, `hexCenter`, `measure`, …) instead of assuming square cells.
