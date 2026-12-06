@@ -119,7 +119,8 @@ async function handle(msg) {
 
 function reportSize() {
   const r = canvas.getBoundingClientRect();
-  net.send({ t: 'size', w: r.width, h: r.height });
+  // w, h: CSS px of the view; sw, sh: the screen it's on (CSS px); dpr: physical px per CSS px
+  net.send({ t: 'size', w: r.width, h: r.height, sw: screen.width, sh: screen.height, dpr: devicePixelRatio || 1 });
   dirty = true;
 }
 new ResizeObserver(reportSize).observe(canvas);

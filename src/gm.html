@@ -99,11 +99,19 @@
         <button id="viewRotate" title="Rotate 90° — for a TV lying flat on the table">⟳ 90°</button>
       </div>
       <label class="check"><input type="checkbox" id="followGm"> Players follow my view</label>
-      <label class="field" title="For a screen lying on the table: lock each grid square to this many pixels on the player display (e.g. the display's pixels per inch for 1-inch squares).">
-        Lock square size (px)
-        <input type="number" id="lockCellPx" min="10" max="400" step="1" placeholder="off">
+      <label class="field" title="The player screen's diagonal, as on the box (e.g. 42 for a 42-inch TV)">Player screen size (diagonal, inches)
+        <input type="number" id="screenDiag" min="5" max="300" step="0.1" placeholder="e.g. 42">
       </label>
-      <p class="muted small" id="ppiHint"></p>
+      <label class="check" title="Each grid square is exactly 1 inch on the player screen, so standard minis fit"><input type="checkbox" id="lockInch"> 1-inch grid squares (for minis)</label>
+      <p class="muted small" id="screenInfo"></p>
+      <div class="row">
+        <label class="field" title="Hold a ruler to a square on the player screen and enter what it measures; the screen size is corrected to match">Ruler check: a square measures (in)
+          <input type="number" id="squareMeasured" min="0.2" max="5" step="0.01" placeholder="e.g. 1.03">
+        </label>
+        <label class="field" title="Grid square size on the player screen, in screen pixels. Set by 1-inch squares; type a value to set it yourself.">Square size (px)
+          <input type="number" id="lockCellPx" min="10" max="400" step="0.1" placeholder="off">
+        </label>
+      </div>
       <label class="check"><input type="checkbox" id="showMeasureToPlayers" checked> Show measurements to players</label>
     </details>
 

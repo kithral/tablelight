@@ -31,7 +31,7 @@ export function emptyScene(name = 'Untitled scene') {
     atmosphere: defaultAtmosphere(),
     cover: defaultCover(), // title card shown on the player display before the reveal
     fogEnabled: true,
-    view: { cx: 0, cy: 0, scale: 1, rot: 0, lockCellPx: null }, // player viewport
+    view: { cx: 0, cy: 0, scale: 1, rot: 0, lockCellPx: null, lockInch: false }, // player viewport
   };
 }
 
@@ -406,7 +406,7 @@ export function render(ctx, w, h, scene, opts) {
   if (gm && map && (opts.showWalls || scene.walls.some((x) => x.door))) drawWalls(ctx, scene.walls, px, opts.showWalls, opts.selectedWalls);
   if (opts.measureLine) drawMeasure(ctx, scene.grid, opts.measureLine, px);
   if (opts.pings) drawPings(ctx, opts.pings, px, scene.grid.size);
-  if (opts.playerRect) drawPlayerRect(ctx, opts.playerRect, px);
+  if (opts.playerRect) drawPlayerRect(ctx, opts.playerRect, px, opts.playerLabel);
   if (opts.overlay) opts.overlay(ctx, px);
 
   ctx.restore();
@@ -579,8 +579,15 @@ function drawPings(ctx, pings, px, cell) {
   }
 }
 
-function drawPlayerRect(ctx, pts, px) {
+function drawPlayerRect(ctx, pts, px, label = '') {
   ctx.save();
+  // dim everything outside what the players see
+  ctx.beginPath();
+  ctx.rect(-1e6, -1e6, 2e6, 2e6);
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+  ctx.fill('evenodd');
   ctx.strokeStyle = '#4da3ff';
   ctx.lineWidth = 2 * px;
   ctx.setLineDash([12 * px, 6 * px]);
@@ -595,7 +602,7 @@ function drawPlayerRect(ctx, pts, px) {
   ctx.font = `600 ${13 * px}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText('▲ player view', mx, my + 4 * px);
+  ctx.fillText('▲ player view' + label, mx, my + 4 * px);
   ctx.restore();
 }
 

@@ -24,7 +24,8 @@ const images = new Map(); // id -> ImageBitmap | HTMLImageElement | HTMLVideoEle
 const fog = new Fog();
 const camera = new Camera();
 let viewSize = { w: 1, h: 1 };
-let playerSize = { w: 1920, h: 1080 };
+let playerSize = { w: 1920, h: 1080 }; // last known (saved in prefs), so the view box shows before connecting
+let playerScreen = null; // screen the player window is on: { w, h } in physical pixels, dpr
 let playerConnected = false;
 let blackout = false;
 let coverShown = false;
@@ -44,6 +45,7 @@ let dirty = true;
 const prefs = JSON.parse(localStorage.getItem('tabletop-prefs') || '{}');
 const pref = (k, d) => (k in prefs ? prefs[k] : d);
 const setPref = (k, v) => { prefs[k] = v; localStorage.setItem('tabletop-prefs', JSON.stringify(prefs)); };
+playerSize = pref('playerSize', playerSize);
 
 const redraw = () => { dirty = true; };
 const findToken = (id) => scene.tokens.find((t) => t.id === id);
@@ -110,6 +112,12 @@ net.on((msg) => {
       break;
     case 'size':
       playerSize = { w: msg.w, h: msg.h };
+      setPref('playerSize', playerSize);
+      if (msg.sw) {
+        playerScreen = { w: Math.round(msg.sw * msg.dpr), h: Math.round(msg.sh * msg.dpr), dpr: msg.dpr };
+        updateInchLock();
+        syncScreenUi();
+      }
       if (!playerConnected) sendFull();
       setConnected(true);
       redraw();
@@ -767,6 +775,76 @@ function matchPlayerToGm() {
   changed();
 }
 
+// Player screen pixels (CSS px, which is what the view scale uses) per physical inch.
+function playerPxPerInch() {
+  const diag = Number(pref('screenDiag', 0));
+  if (!diag || !playerScreen) return null;
+  return Math.hypot(playerScreen.w, playerScreen.h) / diag / playerScreen.dpr;
+}
+
+// With "1-inch grid squares" on, keep the square size matched to the player screen.
+function updateInchLock() {
+  if (!scene.view.lockInch) return;
+  const ppi = playerPxPerInch();
+  if (!ppi) return;
+  const v = Math.round(ppi * 100) / 100;
+  if (v === scene.view.lockCellPx) return;
+  scene.view.lockCellPx = v;
+  applyLock();
+  sendView();
+  syncScreenUi();
+  changed();
+}
+
+function syncScreenUi() {
+  $('lockInch').checked = !!scene.view.lockInch;
+  $('lockCellPx').value = scene.view.lockCellPx || '';
+  const ppi = playerPxPerInch();
+  const diag = Number(pref('screenDiag', 0));
+  let text;
+  if (!playerScreen) text = 'Open the player display (fullscreen on the TV) to detect its resolution.';
+  else {
+    text = `Player screen: ${playerScreen.w}×${playerScreen.h} px` + (playerScreen.dpr !== 1 ? ` (scaling ${Math.round(playerScreen.dpr * 100)}%)` : '');
+    text += ppi ? `, ${diag}″ → ${(ppi * playerScreen.dpr).toFixed(1)} pixels per inch.` : '. Enter its size to get 1-inch squares.';
+  }
+  if (scene.view.lockInch && !ppi) text += ' 1-inch squares will apply once both are known.';
+  $('screenInfo').textContent = text;
+}
+
+$('screenDiag').value = pref('screenDiag', '') || '';
+$('screenDiag').onchange = (e) => {
+  const v = Number(e.target.value);
+  setPref('screenDiag', v > 0 ? v : 0);
+  updateInchLock();
+  syncScreenUi();
+};
+$('lockInch').onchange = (e) => {
+  scene.view.lockInch = e.target.checked;
+  if (scene.view.lockInch) {
+    updateInchLock();
+    if (!playerPxPerInch()) flashHint('Enter the screen size and open the player display to lock 1-inch squares.', 5000);
+  } else {
+    scene.view.lockCellPx = null;
+    sendView();
+  }
+  syncScreenUi();
+  changed();
+};
+// Ruler check: a square measured M inches, so the real diagonal is M times what we assumed.
+$('squareMeasured').onchange = (e) => {
+  const m = Number(e.target.value);
+  e.target.value = '';
+  const diag = Number(pref('screenDiag', 0));
+  if (!(m > 0)) return;
+  if (!diag || !scene.view.lockInch) return flashHint('Turn on 1-inch grid squares (with the screen size set) before the ruler check.');
+  const next = Math.round(diag * m * 100) / 100;
+  setPref('screenDiag', next);
+  $('screenDiag').value = next;
+  updateInchLock();
+  syncScreenUi();
+  flashHint(`Screen size corrected to ${next}″. Measure again to check.`, 5000);
+};
+
 function zoomPlayer(f) {
   if (scene.view.lockCellPx) return flashHint('Player zoom is locked to a fixed square size');
   scene.view.scale *= f;
@@ -1008,6 +1086,8 @@ canvas.addEventListener('pointermove', (e) => {
       break;
     }
     case 'view':
+      if (!drag.moved && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) * camera.scale < 4) break;
+      drag.moved = true;
       scene.view.cx = drag.cx + (p.x - drag.start.x);
       scene.view.cy = drag.cy + (p.y - drag.start.y);
       sendView();
@@ -1100,6 +1180,13 @@ canvas.addEventListener('pointerup', () => {
       break;
     }
     case 'view':
+      if (!d.moved) { // a click: centre the player view there
+        scene.view.cx = d.start.x;
+        scene.view.cy = d.start.y;
+        sendView();
+      }
+      changed();
+      break;
     case 'pan':
       changed();
       break;
@@ -1204,7 +1291,7 @@ const HINTS = {
   shape: 'Column: drag from the centre. Block: drag corner to corner. Curved wall: drag from one end to the other, then move to bend it and click. Select tool: click a shape to select all of it (Alt-click: one segment).',
   template: 'Drag from the origin square corner to size and aim the template. Alt+wheel resizes, Shift+wheel rotates.',
   light: 'Click to place a light. Needs Darkness above 0 to be visible.',
-  view: 'Drag to move what players see. Wheel zooms the player view.',
+  view: 'Click to centre the player screen there, or drag to move it. Arrow keys move it one square (Shift: five). Wheel zooms (unless squares are locked).',
   measure: 'Drag to measure. Players see it too unless turned off.',
   ping: 'Click to ping a spot on both screens.',
   calibrate: 'Zoom in and drag a box exactly over ONE grid square printed on the map (for hex grids: a box tightly around one hex).',
@@ -1255,6 +1342,16 @@ addEventListener('keydown', (e) => {
     return redraw();
   }
   if (k === 'Delete' || k === 'Backspace') return deleteSelection();
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (tool === 'view' && arrows[k] && scene.map) {
+    e.preventDefault();
+    const step = scene.grid.size * (e.shiftKey ? 5 : 1);
+    scene.view.cx += arrows[k][0] * step;
+    scene.view.cy += arrows[k][1] * step;
+    sendView();
+    changed();
+    return redraw();
+  }
   if (k === 'Escape') {
     if (chain || arcDraft) { chain = null; arcDraft = null; }
     else select([]);
@@ -1358,11 +1455,12 @@ $('followGm').onchange = (e) => e.target.checked && matchPlayerToGm();
 $('lockCellPx').onchange = (e) => {
   const v = Number(e.target.value);
   scene.view.lockCellPx = v >= 10 ? v : null;
+  scene.view.lockInch = false; // a typed size overrides the automatic 1-inch lock
   applyLock();
   sendView();
+  syncScreenUi();
   changed();
 };
-$('ppiHint').textContent = 'Rough guide for 1-inch squares: 55″ 4K TV ≈ 80 px, 55″ 1080p TV ≈ 40 px, 32″ 1440p monitor ≈ 92 px.';
 
 /* ---------- Side panel: fog, walls, atmosphere ---------- */
 
@@ -1649,7 +1747,8 @@ function syncUi() {
   $('mapInfo').textContent = scene.map ? `${scene.map.w} × ${scene.map.h} px${isVideoMap() ? ' (animated)' : ''}` : 'No map loaded.';
   $('dropHint').hidden = !!scene.map;
   syncFogUi();
-  $('lockCellPx').value = scene.view.lockCellPx || '';
+  syncScreenUi();
+  updateInchLock();
   $('weather').value = scene.atmosphere.weather;
   $('weatherIntensity').value = scene.atmosphere.intensity;
   $('darkness').value = scene.atmosphere.darkness;
@@ -1732,6 +1831,16 @@ function overlay(c, px) {
   }
 }
 
+// " · 36.6 × 20.6 squares (1″)": how much of the map fits on the player screen.
+function playerViewLabel() {
+  const cell = scene.view.scale * scene.grid.size;
+  if (!scene.map || !cell) return '';
+  const { w, h } = rotatedPlayerSize();
+  const f = (v) => (Math.round(v * 10) / 10).toString();
+  return ` · ${f(w / cell)} × ${f(h / cell)} squares` + (scene.view.lockInch && scene.view.lockCellPx ? ' (1″)' : '')
+    + (playerConnected ? '' : ' · not connected');
+}
+
 function frame() {
   const now = performance.now();
   pings = pings.filter((p) => now - p.t0 < 1600);
@@ -1743,7 +1852,8 @@ function frame() {
       fogAlpha: Number($('fogAlpha').value),
       selected: sel, selectedWalls: selWalls, showWalls: $('showWalls').checked || WALL_TOOLS.includes(tool),
       pings, measureLine, overlay,
-      playerRect: scene.map && playerConnected ? pcam.corners(playerSize.w, playerSize.h) : null,
+      playerRect: scene.map ? pcam.corners(playerSize.w, playerSize.h) : null,
+      playerLabel: playerViewLabel(),
     });
     dirty = false;
   }

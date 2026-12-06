@@ -88,13 +88,26 @@ Choose the mode in the *Fog of war* panel:
 - Walls, windows and one-way walls shape what the PCs see when Fog of war is set to **Auto**.
 
 ### Player display controls
-- **Player view** tool (V): drag to move what players see, wheel to zoom it. The blue dashed box on the
-  GM map shows exactly what's on the TV.
+- The **blue dashed box** on the GM map shows exactly what's on the player screen, with the area outside it
+  shaded. Its label says how many squares fit (e.g. `37.7 × 21.2 squares (1″)`). It shows before the player
+  display is connected too, using the last known screen size.
+- **Player view** tool (V): click to centre the player screen there, or drag to move it. Arrow keys move it one
+  square (Shift: five). The wheel zooms it unless squares are locked.
 - **Fit map** / **Match my view** / **Players follow my view**.
 - **⟳ 90°**: rotate for a screen lying flat on the table.
-- **Lock square size (px)**: makes each grid square a fixed size on the player screen, so 1″ minis
-  fit the squares. Set it to the display's pixels-per-inch (≈80 for a 55″ 4K TV).
 - **Blackout** (B): blank the player screen instantly.
+
+### 1-inch squares for miniatures
+1. Open the player display fullscreen on the TV. Tablelight reads its resolution and display scaling.
+2. Enter **Player screen size** (the diagonal, e.g. `42`) and tick **1-inch grid squares**.
+   A 42″ 1080p screen works out at 52.5 pixels per inch.
+3. Hold a ruler to a square. If it isn't exactly 1″, type what it measures into **Ruler check** and the
+   size is corrected (stated TV sizes are approximate, and many TVs enlarge HDMI input slightly).
+4. Set the TV's picture size to *Just Scan*, *Screen Fit*, *1:1* or *Original* if it has it, so the edges
+   of the map aren't cut off.
+
+**Square size (px)** shows the result; typing your own value there overrides the automatic setting.
+The screen size is remembered on this computer; 1-inch squares are switched on per scene.
 
 ### Shortcuts
 | Key | Action |
@@ -104,6 +117,7 @@ Choose the mode in the *Fog of war* panel:
 | W / D / O | Walls / Doors / Wall shapes |
 | A / L | Templates / Lights |
 | V / M / P | Player view / Measure / Ping |
+| Arrow keys (Player view tool) | Move the player screen one square (Shift: five) |
 | T | Toggle selected tokens/effects visible to players |
 | Esc | Finish wall chain / clear selection |
 | [ ] | Brush size |
