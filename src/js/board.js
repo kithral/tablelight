@@ -63,7 +63,10 @@ export const LIGHT_PRESETS = {
 
 /* ---------- Media: images, animated GIFs and videos ---------- */
 
-export async function decodeMedia(asset) {
+// Decode an asset for drawing. Still images can be decoded smaller to save memory (a 6750×8100 map is
+// 209 MB decoded): `maxSide` caps the longer side, `scale` (≤ 1) shrinks by a factor; whichever is smaller.
+// The result remembers its full size in `natural` and the factor used in `k`. Videos and GIFs stay as they are.
+export async function decodeMedia(asset, { maxSide = 0, scale = 1 } = {}) {
   const blob = toBlob(asset);
   if (asset.mime.startsWith('video/')) {
     const v = document.createElement('video');
@@ -82,7 +85,15 @@ export async function decodeMedia(asset) {
     await img.decode();
     return img;
   }
-  return createImageBitmap(blob);
+  const bmp = await createImageBitmap(blob);
+  const natural = { w: bmp.width, h: bmp.height };
+  const k = Math.min(1, scale, maxSide ? maxSide / Math.max(natural.w, natural.h) : 1);
+  if (k > 0.97) return Object.assign(bmp, { natural, k: 1 });
+  const small = await createImageBitmap(bmp, {
+    resizeWidth: Math.max(1, Math.round(natural.w * k)), resizeHeight: Math.max(1, Math.round(natural.h * k)), resizeQuality: 'high',
+  });
+  bmp.close();
+  return Object.assign(small, { natural, k });
 }
 
 export const mediaSize = (m) => ({

@@ -176,6 +176,12 @@ Only a fullscreen player window updates the remembered resolution, so a test win
 | C / Shift+C | Show cover / Reveal |
 | B | Blackout |
 
+## Memory
+Big Foundry maps are large once decoded (a 6750×8100 map is about 200 MB), so Tablelight keeps them lean:
+the player screen decodes each picture only as sharp as it is actually shown there (sharper again if you
+zoom the players in), token pictures are decoded at most 512 px per square, and fog undo steps are stored
+compressed. The files themselves stay full size.
+
 ## Data
 Scenes autosave to the app's local storage (IndexedDB). **Export…** writes a single `.tmap.json`
 file (map, tokens and fog embedded) for backups or moving between machines.

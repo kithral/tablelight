@@ -43,16 +43,78 @@ let dirty = true;
 const fadeIn = new Map(); // token id -> start time
 let ghosts = []; // tokens fading out: { ...token, _t0 }
 
-async function addAsset(id, asset) {
-  if (images.has(id)) return;
-  images.set(id, null);
-  try {
-    images.set(id, await decodeMedia(asset));
-  } catch (err) {
-    console.warn('Could not decode asset', id, err);
-  }
-  dirty = true;
+/* Pictures are decoded only as large as this screen draws them (plus headroom), not at full size:
+   with 1-inch squares a TV shows a big Foundry map at about a third of its resolution, and a 6750×8100 map
+   decoded in full is 209 MB. The files are kept so a picture can be decoded sharper when the GM zooms the
+   players in (or smaller when they zoom out a lot). Videos, GIFs and the cover are decoded as they are. */
+const raw = new Map(); // asset id -> { mime, bytes }
+const decoding = new Set();
+const HEADROOM = 1.5, MIN_SIDE = 128;
+
+function addAsset(id, asset) {
+  if (!raw.has(id)) raw.set(id, asset);
 }
+
+// Screen px per picture px the scene needs for this asset: 1 = full size, 0 = not used now.
+function neededScale(id, nat) {
+  if (!scene) return 0;
+  if (scene.cover?.assetId === id) return 1;
+  const zoom = Math.max(viewTarget?.scale || 0, camera.scale || 0, 1e-3) * (devicePixelRatio || 1);
+  const side = Math.max(nat.w, nat.h);
+  let px = 0; // drawn size in map px per picture px
+  if (scene.map?.assetId === id) px = Math.max(px, scene.map.w / nat.w);
+  for (const e of scene.effects || []) if (e.assetId === id) px = Math.max(px, (e.w || 0) / nat.w, (e.h || 0) / nat.h);
+  for (const t of scene.tokens || []) if (t.assetId === id) px = Math.max(px, ((t.size || 1) * scene.grid.size) / side);
+  if (!px) return 0;
+  return Math.min(1, Math.max(px * zoom * HEADROOM, MIN_SIDE / side));
+}
+
+// (Re)decode each used picture at the size it needs; leaves others alone. Safe to call often.
+async function ensureResolution() {
+  const jobs = [];
+  for (const [id, asset] of raw) {
+    if (decoding.has(id)) continue;
+    const cur = images.get(id);
+    const still = !/^video\/|^image\/gif$/.test(asset.mime);
+    if (cur && !still) continue;
+    let want = 1;
+    if (still) {
+      const nat = cur?.natural;
+      if (nat) {
+        want = neededScale(id, nat);
+        if (!want) continue;
+        // keep the current decode unless it is too blurry, or much bigger than needed for a big picture
+        const k = cur.k ?? 1;
+        if (k >= want * 0.999 && !(k > want * 4 && nat.w * nat.h * k * k > 4e6)) continue;
+      } else if (scene && !referenced(id)) continue;
+    }
+    decoding.add(id);
+    jobs.push((async () => {
+      try {
+        let m;
+        if (still && !cur) { // natural size unknown: decode, then shrink to what is needed
+          m = await decodeMedia(asset);
+          const w = neededScale(id, m.natural);
+          if (w && w < 0.97) {
+            const small = await decodeMedia(asset, { scale: w });
+            m.close();
+            m = small;
+          }
+        } else m = await decodeMedia(asset, still ? { scale: want } : undefined);
+        disposeMedia(images.get(id));
+        images.set(id, m);
+      } catch (err) {
+        console.warn('Could not decode asset', id, err);
+        if (!images.has(id)) images.set(id, null);
+      }
+      decoding.delete(id);
+      dirty = true;
+    })());
+  }
+  await Promise.all(jobs);
+}
+const referenced = (id) => scene.map?.assetId === id || scene.cover?.assetId === id ||
+  (scene.effects || []).some((e) => e.assetId === id) || (scene.tokens || []).some((t) => t.assetId === id);
 
 // The camera glides to each new view so moving the player view slides the map instead of jumping.
 let viewTarget = null;
@@ -97,15 +159,17 @@ async function handle(msg) {
     case 'full': {
       for (const m of images.values()) disposeMedia(m);
       images.clear();
+      raw.clear();
       fadeIn.clear();
       ghosts = [];
-      for (const [id, a] of Object.entries(msg.assets)) await addAsset(id, a);
+      for (const [id, a] of Object.entries(msg.assets)) addAsset(id, a);
       scene = msg.scene;
       if (scene.map) {
         if (msg.fog) await fog.loadBytes(msg.fog, scene.map.w, scene.map.h);
         else fog.reset(scene.map.w, scene.map.h, true);
       }
       setView(scene.view, true);
+      await ensureResolution();
       sim = msg.simulate || null;
       layoutSim();
       blackoutEl.hidden = !msg.blackout;
@@ -116,6 +180,7 @@ async function handle(msg) {
     }
     case 'cover':
       if (scene) scene.cover = msg.cover;
+      await ensureResolution();
       if (msg.show) cover.show(msg.cover, coverImage(msg.cover), true);
       else cover.hide();
       waitingEl.hidden = true;
@@ -124,16 +189,18 @@ async function handle(msg) {
       cover.reveal(msg.anim, msg.duration);
       break;
     case 'assets':
-      for (const [id, a] of Object.entries(msg.assets)) await addAsset(id, a);
+      for (const [id, a] of Object.entries(msg.assets)) addAsset(id, a);
       break;
     case 'objects':
       if (!scene) break;
       setTokens(msg.tokens);
       scene.seers = msg.seers || [];
       scene.effects = msg.effects;
+      await ensureResolution();
       break;
     case 'patch':
       if (scene) Object.assign(scene, msg.patch);
+      ensureResolution();
       break;
     case 'fogop':
       if (scene?.map) fog.apply(msg.op);
@@ -144,6 +211,7 @@ async function handle(msg) {
     case 'view':
       if (scene) scene.view = msg.view;
       setView(msg.view);
+      ensureResolution(); // in the background: the old picture shows until the sharper one is ready
       break;
     case 'ping':
       pings.push({ ...msg, t0: performance.now() });

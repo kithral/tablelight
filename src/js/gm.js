@@ -188,8 +188,9 @@ async function loadInto({ scene: s, assets: a, fogBytes }) {
   assets = a;
   for (const m of images.values()) disposeMedia(m);
   images.clear();
+  const tokenOnly = tokenOnlyAssets();
   await Promise.all([...a].map(async ([id, asset]) => {
-    try { images.set(id, await decodeMedia(asset)); } catch (err) { console.warn('asset', id, err); }
+    try { images.set(id, await decodeMedia(asset, tokenOnly.has(id) ? tokenDecode(tokenOnly.get(id)) : undefined)); } catch (err) { console.warn('asset', id, err); }
   }));
   fogHistory = [];
   sel = new Set();
@@ -247,16 +248,38 @@ async function refreshSceneList() {
 
 /* ---------- Assets & maps ---------- */
 
-async function addAssetData(asset) {
-  const media = await decodeMedia(asset);
+// Token pictures (Foundry's are up to ~1500 px) are decoded at most 512 px per square of the token's size:
+// a token is drawn ~150 px wide even zoomed in. The stored file stays full size.
+const TOKEN_PX = 512;
+const tokenDecode = (size = 1) => ({ maxSide: TOKEN_PX * Math.min(4, Math.max(1, Math.ceil(size))) });
+function tokenOnlyAssets() {
+  const other = new Set([scene.map?.assetId, scene.cover?.assetId, ...scene.effects.map((e) => e.assetId)]);
+  const out = new Map(); // assetId -> largest token size using it
+  for (const t of scene.tokens) if (t.assetId && !other.has(t.assetId)) out.set(t.assetId, Math.max(out.get(t.assetId) || 0, t.size || 1));
+  return out;
+}
+// After a token grows, decode its picture larger if it was capped smaller.
+async function redecodeToken(t) {
+  const m = images.get(t.assetId);
+  if (!m?.natural || m.k >= 1 || !assets.has(t.assetId)) return;
+  const want = tokenDecode(tokenOnlyAssets().get(t.assetId) || t.size).maxSide;
+  if (Math.max(m.width, m.height) >= Math.min(want, Math.max(m.natural.w, m.natural.h)) - 1) return;
+  const fresh = await decodeMedia(assets.get(t.assetId), { maxSide: want });
+  disposeMedia(images.get(t.assetId));
+  images.set(t.assetId, fresh);
+  redraw();
+}
+
+async function addAssetData(asset, opts) {
+  const media = await decodeMedia(asset, opts);
   const id = uid();
   assets.set(id, asset);
   images.set(id, media);
-  return { id, media, size: mediaSize(media) };
+  return { id, media, size: media.natural || mediaSize(media) };
 }
 
 const fileAsset = async (file) => ({ mime: file.type || guessMime(file.name), bytes: await file.arrayBuffer() });
-const addAsset = async (file) => addAssetData(await fileAsset(file));
+const addAsset = async (file, opts) => addAssetData(await fileAsset(file), opts);
 
 function guessMime(name) {
   const ext = name.split('.').pop().toLowerCase();
@@ -345,7 +368,7 @@ async function importFoundry(files) {
     });
   }
   for (const t of $('foundryTokens').checked ? data.tokens : []) {
-    const assetId = t.asset ? (await addAssetData(t.asset).catch(() => null))?.id : null;
+    const assetId = t.asset ? (await addAssetData(t.asset, tokenDecode(t.size)).catch(() => null))?.id : null;
     scene.tokens.push(newToken({ ...t, assetId, x: t.x, y: t.y }));
   }
   if (scene.vision.enabled) updateExploration();
@@ -413,7 +436,7 @@ async function addTokensFromFiles(files, at) {
   let i = 0;
   for (const f of files) {
     if (!f.type.startsWith('image/')) continue;
-    const { id } = await addAsset(f);
+    const { id } = await addAsset(f, tokenDecode());
     addToken({
       kind: 'npc', assetId: id, name: f.name.replace(/\.[^.]+$/, ''),
       x: (at?.x ?? camera.cx) + i++ * scene.grid.size, y: at?.y ?? camera.cy,
@@ -1263,7 +1286,15 @@ function updateExploration(throttle = false) {
 /* ---------- Fog ---------- */
 
 function pushFogHistory() {
-  fogHistory.push(fog.snapshot());
+  // Kept as PNGs: a fog mask is mostly flat, so a few KB instead of up to 14 MB of raw pixels per step.
+  const entry = { canvas: fog.snapshot(), blob: null };
+  fogHistory.push(entry);
+  entry.canvas.toBlob((b) => {
+    if (!b) return;
+    entry.blob = b;
+    entry.canvas.width = entry.canvas.height = 0; // free the pixels
+    entry.canvas = null;
+  }, 'image/png');
   if (fogHistory.length > 20) fogHistory.shift();
 }
 
@@ -1317,10 +1348,12 @@ function boxRect(a, b, snap) {
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
 }
 
-function fogUndo() {
-  const snap = fogHistory.pop();
-  if (!snap) return;
+async function fogUndo() {
+  const entry = fogHistory.pop();
+  if (!entry) return;
+  const snap = entry.canvas || (await createImageBitmap(entry.blob));
   fog.restore(snap);
+  if (!entry.canvas) snap.close();
   fog.toBytes().then((bytes) => send({ t: 'fogfull', fog: bytes }));
   changed();
 }
@@ -2359,7 +2392,7 @@ function bindField(getObj, id, key, read, evt = 'input', after) {
 const tokenField = (id, key, read, evt, after) => bindField(oneToken, id, key, read, evt, after);
 tokenField('tName', 'name', (el) => el.value);
 tokenField('tColor', 'color', (el) => el.value);
-tokenField('tSize', 'size', (el) => Number(el.value), 'change', (t) => Object.assign(t, snapToken(scene.grid, t.x, t.y, t.size)));
+tokenField('tSize', 'size', (el) => Number(el.value), 'change', (t) => { Object.assign(t, snapToken(scene.grid, t.x, t.y, t.size)); redecodeToken(t); });
 tokenField('tLight', 'light', (el) => el.value || null, 'change', () => {
   if (!scene.atmosphere.darkness) flashHint('Token light shows when Darkness is above 0.');
 });
@@ -2373,7 +2406,7 @@ $('tImage').onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!t || !f) return;
-  t.assetId = (await addAsset(f)).id;
+  t.assetId = (await addAsset(f, tokenDecode(t.size))).id;
   objectsChanged();
 };
 $('tDelete').onclick = deleteSelection;
