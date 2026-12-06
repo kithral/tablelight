@@ -1,5 +1,5 @@
 // Shared scene model + rendering used by both the GM and the player view.
-import { sightPolygons, canSee, visionSources, visibilityPolygon, cachedPolygon, tracePolygon, wallSide } from './vision.js';
+import { canSee, fillRegions, visionSources, visibilityPolygon, cachedPolygon, tracePolygon, wallSide } from './vision.js';
 
 export const FOG_MAX = 2048; // longest side of the fog mask, in mask pixels
 
@@ -46,6 +46,12 @@ export function defaultAtmosphere() {
 export const toBlob = (asset) => new Blob([asset.bytes], { type: asset.mime });
 
 export const ftToPx = (grid, ft) => (ft / grid.feetPerCell) * grid.size;
+
+// Automatic fog: at this Darkness or above, PCs see only up to their vision range plus lit areas.
+export const DARK_AT = 0.5;
+export const DEFAULT_VISION_FT = 60;
+export const isDark = (scene) => (scene.atmosphere?.darkness || 0) >= DARK_AT;
+export const tokenVisionFt = (t) => t.visionRange ?? DEFAULT_VISION_FT;
 
 export const LIGHT_PRESETS = {
   candle: { label: 'Candle (5/10 ft)', bright: 5, dim: 10, color: '#ffb347', flicker: true },
@@ -182,6 +188,9 @@ export class Fog {
         break;
       case 'cells': // list of [x, y, size] squares
         for (const [x, y, s] of op.rects) c.fillRect(x, y, s, s);
+        break;
+      case 'regions': // overlapping polygons, see fillRegions in vision.js
+        fillRegions(c, op.regions);
         break;
     }
     c.restore();
@@ -342,7 +351,7 @@ export function render(ctx, w, h, scene, opts) {
   }
 
   const vision = map && scene.vision?.enabled;
-  const sight = vision ? sightPolygons(scene) : null;
+  const sight = vision ? sightRegions(scene) : null;
   const seers = vision ? new Set(visionSources(scene).map((t) => t.id)) : null;
 
   const effectOpts = { gm, px, time };
@@ -380,7 +389,8 @@ export function render(ctx, w, h, scene, opts) {
   if (map && scene.atmosphere?.weather !== 'none') drawWeather(ctx, scene, w, h, dpr, time);
   if (vision && !gm) drawUnseen(ctx, scene, sight, camera, w, h, dpr);
 
-  if (map && scene.fogEnabled) {
+  // Auto fog without "remember explored areas": current sight alone decides (drawUnseen), so skip the mask.
+  if (map && scene.fogEnabled && !(vision && !scene.vision.explore)) {
     ctx.save();
     ctx.globalAlpha = gm ? opts.fogAlpha : 1;
     ctx.imageSmoothingEnabled = true;
@@ -722,18 +732,50 @@ function drawEffect(ctx, grid, e, img, { gm, selected, px }) {
 
 let lightCanvas = null;
 
-function collectLights(scene, time) {
+// steady: no flicker and nothing hidden from the players (for working out what they can see)
+function collectLights(scene, time, steady = false) {
   const out = [];
   const add = (x, y, l, seed) => {
     if (!l || !l.dim) return;
     let f = 1;
-    if (l.flicker) f = 1 + 0.045 * Math.sin(time * 0.009 + seed) + 0.03 * Math.sin(time * 0.023 + seed * 2.3);
+    if (l.flicker && !steady) f = 1 + 0.045 * Math.sin(time * 0.009 + seed) + 0.03 * Math.sin(time * 0.023 + seed * 2.3);
     const dim = ftToPx(scene.grid, Math.max(l.dim, l.bright)) * f;
     out.push({ x, y, dim, bright: ftToPx(scene.grid, l.bright) * f, color: l.color || '#ffffff' });
   };
-  scene.effects.forEach((e, i) => e.type === 'light' && add(e.x, e.y, e, i * 7.1));
-  scene.tokens.forEach((t, i) => t.light && add(t.x, t.y, LIGHT_PRESETS[t.light], i * 3.7 + 1));
+  scene.effects.forEach((e, i) => e.type === 'light' && !(steady && e.hidden) && add(e.x, e.y, e, i * 7.1));
+  scene.tokens.forEach((t, i) => t.light && !(steady && t.hidden) && add(t.x, t.y, LIGHT_PRESETS[t.light], i * 3.7 + 1));
   return out;
+}
+
+const k1 = (v) => v.toFixed(1);
+
+// What the PCs can see together (party vision), as regions for canSee / fillRegions.
+// In daylight: each PC's line of sight. In darkness: line of sight within the PC's vision
+// range, plus every lit area the PC has line of sight to.
+export function sightRegions(scene) {
+  if (!scene.map) return [];
+  const bounds = { x: 0, y: 0, w: scene.map.w, h: scene.map.h };
+  const rev = scene.wallsRev || 0;
+  const los = (t) => cachedPolygon(`s:${k1(t.x)},${k1(t.y)}:${rev}`, () => visibilityPolygon(t.x, t.y, scene.walls, bounds));
+  const pcs = visionSources(scene);
+  if (!isDark(scene)) return pcs.map((t) => [los(t)]);
+
+  const lit = collectLights(scene, 0, true).map((L) =>
+    cachedPolygon(`lr:${k1(L.x)},${k1(L.y)},${k1(L.dim)}:${rev}`, () => visibilityPolygon(L.x, L.y, scene.walls, bounds, L.dim, 'light')));
+  const regions = [];
+  for (const t of pcs) {
+    const r = ftToPx(scene.grid, tokenVisionFt(t));
+    if (r > 0) regions.push([visionRangePolygon(scene, t, r, bounds)]);
+    if (lit.length) {
+      const sight = los(t);
+      for (const p of lit) regions.push([sight, p]);
+    }
+  }
+  return regions;
+}
+
+function visionRangePolygon(scene, t, r, bounds) {
+  return cachedPolygon(`v:${k1(t.x)},${k1(t.y)},${k1(r)}:${scene.wallsRev || 0}`, () => visibilityPolygon(t.x, t.y, scene.walls, bounds, r));
 }
 
 function drawLighting(ctx, scene, camera, w, h, dpr, gm, time) {
@@ -777,6 +819,22 @@ function drawLighting(ctx, scene, camera, w, h, dpr, gm, time) {
     l.arc(L.x, L.y, L.dim, 0, Math.PI * 2);
     l.fill();
     l.restore();
+  }
+
+  // Automatic fog: within a PC's vision range the darkness is lifted to dim light.
+  if (scene.vision?.enabled && isDark(scene)) {
+    l.globalAlpha = 0.7;
+    l.fillStyle = '#000';
+    for (const t of visionSources(scene)) {
+      const r = ftToPx(scene.grid, tokenVisionFt(t));
+      if (r <= 0) continue;
+      const poly = visionRangePolygon(scene, t, r, bounds);
+      if (poly.length < 6) continue;
+      l.beginPath();
+      tracePolygon(l, poly);
+      l.fill();
+    }
+    l.globalAlpha = 1;
   }
 
   ctx.save();
@@ -828,9 +886,7 @@ function drawUnseen(ctx, scene, sight, camera, w, h, dpr) {
   u.setTransform(dpr, 0, 0, dpr, 0, 0);
   camera.apply(u, w, h);
   u.fillStyle = '#000';
-  u.beginPath();
-  for (const p of sight) if (p.length >= 6) tracePolygon(u, p);
-  u.fill();
+  fillRegions(u, sight);
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(unseenCanvas, 0, 0);

@@ -136,7 +136,8 @@
         <label class="field">Carries light <select id="tLight"></select></label>
         <label class="check"><input type="checkbox" id="tHidden"> Hidden from players</label>
         <label class="check"><input type="checkbox" id="tShowName"> Show name to players</label>
-        <label class="check" title="With dynamic vision on, the players see what this token sees"><input type="checkbox" id="tVision"> Has vision (PC)</label>
+        <label class="check" title="With Auto fog, the players see what this token sees"><input type="checkbox" id="tVision"> Has vision (PC)</label>
+        <label class="field" title="With Auto fog in darkness: how far this token sees without light (darkvision). 0 = only lit areas.">Sees in darkness (ft) <input type="number" id="tVisionRange" min="0" step="5"></label>
         <label class="check"><input type="checkbox" id="tCondition"> Condition marker</label>
         <div class="row">
           <label class="btn">Image…<input type="file" id="tImage" accept="image/*" hidden></label>
@@ -221,8 +222,6 @@
 
     <details open>
       <summary>Walls &amp; vision</summary>
-      <label class="check" title="Players only see what their PC tokens can see, like Foundry token vision"><input type="checkbox" id="visionEnabled"> Dynamic vision (line of sight)</label>
-      <label class="check" title="Areas the PCs have seen stay visible (dimmed) after they leave"><input type="checkbox" id="visionExplore"> Remember explored areas</label>
       <label class="check"><input type="checkbox" id="showWalls" checked> Show walls on GM screen</label>
       <p class="muted small" id="wallInfo"></p>
       <div class="row">
@@ -273,7 +272,18 @@
 
     <details open>
       <summary>Fog of war</summary>
-      <label class="check"><input type="checkbox" id="fogEnabled" checked> Fog enabled</label>
+      <label class="field">Fog of war
+        <select id="fogMode">
+          <option value="off">Off: players see the whole map</option>
+          <option value="manual">Manual: you reveal areas</option>
+          <option value="auto">Auto: what the PCs can see</option>
+        </select>
+      </label>
+      <div id="autoFogOptions" hidden>
+        <p class="muted small">Players see everything any PC (token with “Has vision”) has a clear line to, stopped by walls.
+          When Darkness is 50% or more, each PC sees only up to its own “Sees in darkness” range, plus lit areas in view.</p>
+        <label class="check" title="Areas the PCs have seen stay visible (dimmed) after they leave"><input type="checkbox" id="visionExplore"> Remember explored areas</label>
+      </div>
       <label class="field">Brush size <input type="range" id="brushSize" min="10" max="400" value="80"></label>
       <label class="check" id="brushSnapLabel"><input type="checkbox" id="brushSnap"> Brush &amp; boxes reveal whole grid squares</label>
       <label class="field">GM fog opacity <input type="range" id="fogAlpha" min="0" max="0.9" step="0.05" value="0.5"></label>

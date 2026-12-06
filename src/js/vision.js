@@ -40,6 +40,8 @@ export function visibilityPolygon(ox, oy, walls, bounds, radius = Infinity, mode
   segs.push([x, y, x + w, y], [x + w, y, x + w, y + h], [x + w, y + h, x, y + h], [x, y + h, x, y]);
 
   const angles = [];
+  // With a radius, also cast evenly spaced rays so the result follows the circle's edge.
+  if (radius !== Infinity) for (let i = 0; i < CIRCLE_RAYS; i++) angles.push(-Math.PI + (i / CIRCLE_RAYS) * 2 * Math.PI);
   for (const s of segs) {
     for (const [px, py] of [[s[0], s[1]], [s[2], s[3]]]) {
       const a = Math.atan2(py - oy, px - ox);
@@ -59,10 +61,13 @@ export function visibilityPolygon(ox, oy, walls, bounds, radius = Infinity, mode
       const t = raySegment(ox, oy, dx, dy, s);
       if (t < best) best = t;
     }
+    best = Math.min(best, radius);
     if (best < Infinity) pts.push(ox + dx * best, oy + dy * best);
   }
   return pts;
 }
+
+const CIRCLE_RAYS = 72;
 
 function raySegment(ox, oy, dx, dy, [x1, y1, x2, y2]) {
   const sx = x2 - x1, sy = y2 - y1;
@@ -100,7 +105,7 @@ export function tracePolygon(ctx, p) {
 export const visionSources = (scene) =>
   scene.tokens.filter((t) => !t.hidden && (t.vision ?? t.kind === 'pc'));
 
-// Cache keyed by position + wall revision so repeated frames don't recompute.
+// Cache keyed by position + wall revision (+ radius) so repeated frames don't recompute.
 const cache = new Map();
 export function cachedPolygon(key, fn) {
   if (cache.has(key)) return cache.get(key);
@@ -110,15 +115,25 @@ export function cachedPolygon(key, fn) {
   return v;
 }
 
-export function sightPolygons(scene) {
-  if (!scene.map) return [];
-  const bounds = { x: 0, y: 0, w: scene.map.w, h: scene.map.h };
-  return visionSources(scene).map((t) =>
-    cachedPolygon(`s:${t.x.toFixed(1)},${t.y.toFixed(1)}:${scene.wallsRev || 0}`, () =>
-      visibilityPolygon(t.x, t.y, scene.walls, bounds)),
-  );
+// What the players can see is a list of regions; each region is a list of polygons and the
+// visible part is where they all overlap (e.g. a PC's line of sight AND a light's lit area).
+export function canSee(regions, x, y) {
+  return regions.some((r) => r.every((p) => pointInPolygon(x, y, p)));
 }
 
-export function canSee(polys, x, y) {
-  return polys.some((p) => pointInPolygon(x, y, p));
+// Draw the visible part of each region: clip to all its polygons but the last, then fill that one.
+export function fillRegions(ctx, regions) {
+  for (const r of regions) {
+    if (r.some((p) => p.length < 6)) continue;
+    ctx.save();
+    for (const p of r.slice(0, -1)) {
+      ctx.beginPath();
+      tracePolygon(ctx, p);
+      ctx.clip();
+    }
+    ctx.beginPath();
+    tracePolygon(ctx, r.at(-1));
+    ctx.fill();
+    ctx.restore();
+  }
 }

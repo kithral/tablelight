@@ -32,7 +32,8 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
 1. Drop a map image on the GM window (or **Load map image…**). The map starts fully fogged.
 2. **Align grid**: zoom in, choose the tool and drag a box over one printed square. Fine-tune in *Grid*.
 3. **Open player display**: pick the TV in the dropdown first. Status turns green when it's connected.
-4. Reveal areas with the **Reveal** brush or **Rev. box** as the party explores. Ctrl+Z undoes fog changes.
+4. Reveal areas with the **Reveal** brush or **Rev. box** as the party explores (Ctrl+Z undoes fog changes),
+   or switch **Fog of war** to **Auto** and let the PCs' line of sight reveal the map (see below).
 5. Add PCs and monsters (monsters start *hidden from players*; untick to reveal them).
    Drop extra images on the map to turn them into tokens.
 
@@ -59,21 +60,32 @@ Square, or hex in either orientation (rows = pointy-top, columns = flat-top), as
 flat-to-flat width. **Align grid** works for hexes too (drag a box tightly around one hex). Measuring counts hexes,
 and the fog brush and boxes can reveal whole hexes.
 
-### Walls, doors & dynamic vision
+### Fog of war: off, manual or auto
+Choose the mode in the *Fog of war* panel:
+- **Off**: players see the whole map.
+- **Manual**: you reveal areas with the brushes and boxes.
+- **Auto**: players see everything any PC token (“Has vision”) has a clear line to, stopped by walls. Vision is
+  shared by the whole party, like a physical map on the table. Explored areas stay dimmed (*Remember explored
+  areas*), and monsters out of sight are hidden automatically.
+  - When **Darkness** is 50% or more, each PC sees only up to its own **Sees in darkness (ft)** range (default
+    60 ft, 0 for no darkvision), plus any lit area it can see: lights, torches carried by tokens, lit rooms
+    across a dark hall. Within that range the darkness is lifted to dim light on the player screen.
+  - The brushes still work in Auto, for revealing extra areas by hand.
+
+### Walls, doors & vision
 - Draw **walls** (W) and **doors** (D). Points snap to half-squares and existing wall ends (Shift for free placement).
 - **Draw as** (in *Walls & vision*) picks what you draw: wall, **window** (vision and light pass through),
   **one-way wall**, door or **secret door**.
 - **Shapes** (O) draws whole outlines at once: a round **column** (drag from the centre), a **block** (drag corner
   to corner) or a **curved wall** (drag from one end to the other, then move the mouse to bend it and click).
-- **Editing**: click a wall with the Walls, Doors, Shapes or Select tool to select it (a shape selects all of its
-  segments; Alt-click picks one segment, Shift-click adds more). Then, in *Walls & vision*, change its type,
+- **Editing**: click a wall with the **Select** tool to select it (a shape selects all of its segments; Alt-click
+  picks one segment, Shift-click adds more). The drawing tools always draw, so new walls can start on an existing one. Then, in *Walls & vision*, change its type,
   whether it blocks vision and/or light, and make it one-way or flip its side. Drag a selected wall to move it,
   or drag its yellow end points; walls joined at that point move with it. Del deletes.
 - One-way walls show an arrow: vision and light pass in the arrow's direction and are blocked coming back.
   Secret doors are purple and only shown to the GM, like every door control.
 - Click a door's icon with any other tool to open or close it.
-- Turn on **Dynamic vision** and the player screen shows only what PC tokens can see. Explored areas stay dimmed,
-  and monsters out of line of sight are hidden automatically. Per-token “Has vision” decides who counts as a PC.
+- Walls, windows and one-way walls shape what the PCs see when Fog of war is set to **Auto**.
 
 ### Player display controls
 - **Player view** tool (V): drag to move what players see, wheel to zoom it. The blue dashed box on the

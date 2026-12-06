@@ -149,6 +149,8 @@ export async function parseFoundryScene(json, resolve) {
       asset, name: t.name || 'Token', size: w,
       x: t.x + dx + (w * sizeX) / 2, y: t.y + dy + ((t.height || w) * sizeY) / 2,
       hidden: !!t.hidden, kind: t.disposition === 1 && t.actorLink ? 'pc' : 'npc',
+      // vision range in the scene's distance units (feet); v10+: sight.range, older: dimSight / brightSight
+      visionRange: t.sight?.range ?? (Math.max(t.dimSight || 0, t.brightSight || 0) || undefined),
     });
   }
 

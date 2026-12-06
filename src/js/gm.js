@@ -2,9 +2,9 @@
 import {
   Camera, Fog, render, fitCanvas, emptyScene, defaultGrid, defaultAtmosphere, uid,
   defaultCover, snapToken, cellCenter, tokenRadius, decodeMedia, mediaSize, disposeMedia, sceneAnimates,
-  hitEffect, doorAt, wallColor, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
+  hitEffect, doorAt, wallColor, sightRegions, tokenVisionFt, DEFAULT_VISION_FT, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
 } from './board.js';
-import { sightPolygons, distToSegment } from './vision.js';
+import { distToSegment } from './vision.js';
 import { createTransport } from './transport.js';
 import { REVEAL_ANIMS } from './cover.js';
 import { parseUvtt, parseFoundryScene, isUvttName } from './importers.js';
@@ -277,7 +277,7 @@ async function importUvtt(file) {
   syncUi();
   await sendFull();
   await saveNow();
-  flashHint(`Imported ${data.walls.length} walls and ${data.lights.length} lights. Turn on Dynamic vision under “Walls & vision” to use them.`, 7000);
+  flashHint(`Imported ${data.walls.length} walls and ${data.lights.length} lights. Set Fog of war to Auto to use them for line of sight.`, 7000);
 }
 
 /* ---------- Foundry VTT import ---------- */
@@ -365,6 +365,7 @@ function newToken(opts) {
     showName: kind === 'pc',
     condition: false,
     light: null,
+    visionRange: opts.visionRange ?? DEFAULT_VISION_FT, // ft seen without light in darkness (auto fog)
     assetId: opts.assetId || null,
     x: opts.x,
     y: opts.y,
@@ -479,6 +480,7 @@ function toggleHiddenSelection() {
 
 function objectsChanged() {
   sendObjects();
+  if (scene.vision.enabled) updateExploration(true); // lights and vision may have changed
   syncSelectionUi();
   changed();
 }
@@ -654,8 +656,10 @@ function updateExploration(throttle = false) {
     exploreTimer = setTimeout(() => { exploreTimer = null; updateExploration(); }, 120);
     return;
   }
-  const polys = sightPolygons(scene).filter((p) => p.length >= 6).map((p) => p.map((v) => Math.round(v * 10) / 10));
-  if (polys.length) fogOp({ mode: 'reveal', shape: 'polys', polys });
+  const regions = sightRegions(scene)
+    .filter((r) => r.every((p) => p.length >= 6))
+    .map((r) => r.map((p) => p.map((v) => Math.round(v * 10) / 10)));
+  if (regions.length) fogOp({ mode: 'reveal', shape: 'regions', regions });
 }
 
 /* ---------- Fog ---------- */
@@ -841,7 +845,7 @@ canvas.addEventListener('pointerdown', (e) => {
     case 'door': {
       const q = snapWallPoint(p, e.shiftKey);
       if (!chain) {
-        if (startWallEdit(p, e)) break;
+        if (startWallEndDrag(p)) break;
         clearWallSelection();
         chain = { ...q, kind: $('wallKind').value };
       } else if (Math.hypot(q.x - chain.x, q.y - chain.y) > 1) {
@@ -859,7 +863,7 @@ canvas.addEventListener('pointerdown', (e) => {
         arcDraft = null;
         break;
       }
-      if (startWallEdit(p, e)) break;
+      if (startWallEndDrag(p)) break;
       clearWallSelection();
       drag = { kind: 'shape', shape: $('shapeKind').value, start: q, end: q };
       break;
@@ -913,17 +917,18 @@ function clearWallSelection() {
   syncWallUi();
 }
 
-// Pointer down with a wall-editing tool: drag a selected wall's end, move the selected walls,
-// or select the wall under the pointer. Returns false when there's nothing there (start drawing).
-function startWallEdit(p, e) {
+// Pointer down on a yellow end point of a selected wall: drag it (with every wall end joined to it).
+function startWallEndDrag(p) {
   const ends = hitWallEnd(p);
-  if (ends) {
-    drag = { kind: 'wallEnd', ends, walls: new Set(ends.map((x) => x.w)) };
-    return true;
-  }
-  // With the Walls/Doors tools, clicking exactly on a wall end (not of a selected wall) starts a new wall from it.
-  const q = snapWallPoint(p, e.shiftKey);
-  if ((tool === 'wall' || tool === 'door') && scene.walls.some((w) => Math.hypot(w.x1 - q.x, w.y1 - q.y) < 1 || Math.hypot(w.x2 - q.x, w.y2 - q.y) < 1)) return false;
+  if (!ends) return false;
+  drag = { kind: 'wallEnd', ends, walls: new Set(ends.map((x) => x.w)) };
+  return true;
+}
+
+// Select tool on empty space: drag a selected wall's end, move the selected walls, or select
+// the wall under the pointer. Returns false when there's no wall there.
+function startWallEdit(p, e) {
+  if (startWallEndDrag(p)) return true;
   const w = hitWall(p);
   if (!w) return false;
   clickWall(w, e);
@@ -1194,9 +1199,9 @@ const HINTS = {
   hide: 'Paint to hide. [ and ] change brush size. Ctrl+Z undoes.',
   revealRect: 'Drag a box to reveal it.',
   hideRect: 'Drag a box to cover it with fog.',
-  wall: 'Click to add wall points (snaps to half-squares and wall ends; Shift = free). Double-click, Esc or right-click ends. Click a wall to select and edit it; drag it or its yellow end points to move them.',
+  wall: 'Click to add wall points (snaps to half-squares and wall ends; Shift = free). Double-click, Esc or right-click ends. To edit a wall, click it with the Select tool (S).',
   door: 'Click two points to place a door (or secret door, see “Draw as”). Click a door’s icon with any other tool to open/close it.',
-  shape: 'Column: drag from the centre. Block: drag corner to corner. Curved wall: drag from one end to the other, then move to bend it and click. Click a shape to select all of it (Alt-click: one segment).',
+  shape: 'Column: drag from the centre. Block: drag corner to corner. Curved wall: drag from one end to the other, then move to bend it and click. Select tool: click a shape to select all of it (Alt-click: one segment).',
   template: 'Drag from the origin square corner to size and aim the template. Alt+wheel resizes, Shift+wheel rotates.',
   light: 'Click to place a light. Needs Darkness above 0 to be visible.',
   view: 'Drag to move what players see. Wheel zooms the player view.',
@@ -1361,7 +1366,25 @@ $('ppiHint').textContent = 'Rough guide for 1-inch squares: 55″ 4K TV ≈ 80 p
 
 /* ---------- Side panel: fog, walls, atmosphere ---------- */
 
-$('fogEnabled').onchange = (e) => { scene.fogEnabled = e.target.checked; sendPatch({ fogEnabled: scene.fogEnabled }); changed(); };
+// Fog of war mode is stored as scene.fogEnabled (the painted fog mask) + scene.vision.enabled (auto).
+const fogModeOf = (s) => (s.vision.enabled ? 'auto' : s.fogEnabled ? 'manual' : 'off');
+$('fogMode').onchange = (e) => {
+  const mode = e.target.value;
+  scene.fogEnabled = mode !== 'off';
+  scene.vision.enabled = mode === 'auto';
+  sendPatch({ fogEnabled: scene.fogEnabled, vision: scene.vision });
+  syncFogUi();
+  if (mode === 'auto') {
+    updateExploration();
+    if (!visibleTokens().some((t) => t.vision ?? t.kind === 'pc')) flashHint('Players now see only what visible PC tokens can see. Add a PC token to reveal anything.', 6000);
+  }
+  changed();
+};
+function syncFogUi() {
+  $('fogMode').value = fogModeOf(scene);
+  $('autoFogOptions').hidden = !scene.vision.enabled;
+  $('visionExplore').checked = scene.vision.explore;
+}
 $('brushSize').value = pref('brush', 80);
 $('brushSize').oninput = (e) => { setPref('brush', e.target.value); redraw(); };
 $('brushSnap').checked = pref('brushSnap', false);
@@ -1372,15 +1395,6 @@ $('revealAll').onclick = () => { if (!scene.map) return; pushFogHistory(); fogOp
 $('hideAll').onclick = () => { if (!scene.map) return; pushFogHistory(); fogOp({ mode: 'hide', shape: 'all' }); };
 $('fogUndo').onclick = fogUndo;
 
-$('visionEnabled').onchange = (e) => {
-  scene.vision.enabled = e.target.checked;
-  sendPatch({ vision: scene.vision });
-  if (scene.vision.enabled) {
-    updateExploration();
-    if (!visibleTokens().some((t) => t.vision ?? t.kind === 'pc')) flashHint('Players now see only what visible PC tokens can see. Add a PC token to reveal anything.', 6000);
-  }
-  changed();
-};
 $('visionExplore').onchange = (e) => { scene.vision.explore = e.target.checked; sendPatch({ vision: scene.vision }); updateExploration(); changed(); };
 $('showWalls').checked = pref('showWalls', true);
 $('showWalls').onchange = (e) => { setPref('showWalls', e.target.checked); redraw(); };
@@ -1438,8 +1452,6 @@ function syncWallUi() {
     $('wFlip').disabled = !walls.some((w) => w.dir);
   }
   redraw();
-  $('visionEnabled').checked = scene.vision.enabled;
-  $('visionExplore').checked = scene.vision.explore;
 }
 
 const atmo = (key, read, evt = 'input') => $(key === 'darkness' ? 'darkness' : key === 'intensity' ? 'weatherIntensity' : 'weather').addEventListener(evt, (e) => {
@@ -1450,6 +1462,7 @@ const atmo = (key, read, evt = 'input') => $(key === 'darkness' ? 'darkness' : k
 atmo('weather', (el) => el.value, 'change');
 atmo('intensity', (el) => Number(el.value));
 atmo('darkness', (el) => Number(el.value));
+$('darkness').addEventListener('change', () => scene.vision.enabled && updateExploration());
 
 /* ---------- Side panel: grid ---------- */
 
@@ -1524,6 +1537,7 @@ tokenField('tHidden', 'hidden', (el) => el.checked, 'change', () => scene.vision
 tokenField('tShowName', 'showName', (el) => el.checked, 'change');
 tokenField('tVision', 'vision', (el) => el.checked, 'change', () => scene.vision.enabled && updateExploration());
 tokenField('tCondition', 'condition', (el) => el.checked, 'change');
+tokenField('tVisionRange', 'visionRange', (el) => Math.max(0, Number(el.value) || 0), 'change', () => scene.vision.enabled && updateExploration());
 $('tImage').onchange = async (e) => {
   const t = oneToken();
   const f = e.target.files[0];
@@ -1609,6 +1623,7 @@ function syncSelectionUi() {
     $('tShowName').checked = t.showName;
     $('tVision').checked = t.vision ?? t.kind === 'pc';
     $('tCondition').checked = t.condition;
+    $('tVisionRange').value = tokenVisionFt(t);
   }
   const e = oneEffect();
   $('effectEditor').hidden = !e;
@@ -1633,7 +1648,7 @@ function syncUi() {
   $('sceneName').value = scene.name;
   $('mapInfo').textContent = scene.map ? `${scene.map.w} × ${scene.map.h} px${isVideoMap() ? ' (animated)' : ''}` : 'No map loaded.';
   $('dropHint').hidden = !!scene.map;
-  $('fogEnabled').checked = scene.fogEnabled;
+  syncFogUi();
   $('lockCellPx').value = scene.view.lockCellPx || '';
   $('weather').value = scene.atmosphere.weather;
   $('weatherIntensity').value = scene.atmosphere.intensity;
