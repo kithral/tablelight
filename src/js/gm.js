@@ -48,6 +48,7 @@ const pref = (k, d) => (k in prefs ? prefs[k] : d);
 const setPref = (k, v) => { prefs[k] = v; localStorage.setItem('tabletop-prefs', JSON.stringify(prefs)); };
 playerScreen = pref('playerRes', null);
 const inchOn = () => !!pref('inchSquares', false); // 1-inch squares: one setting for every scene
+const simOn = () => !!pref('simulateTv', false) && !!playerScreen;
 
 const redraw = () => { dirty = true; };
 const findToken = (id) => scene.tokens.find((t) => t.id === id);
@@ -92,6 +93,7 @@ async function sendFull() {
     fog: scene.map ? await fog.toBytes() : null,
     blackout,
     coverShown,
+    simulate: simulatedTv(),
   });
 }
 
@@ -136,7 +138,9 @@ net.on((msg) => {
 function setConnected(on) {
   playerConnected = on;
   const el = $('playerStatus');
-  el.textContent = on ? `Player display: connected (${Math.round(playerSize.w)}×${Math.round(playerSize.h)})` : 'Player display: not connected';
+  el.textContent = !on ? 'Player display: not connected'
+    : simOn() ? `Player display: simulating the TV (${playerScreen.w}×${playerScreen.h})`
+      : `Player display: connected (${Math.round(playerSize.w)}×${Math.round(playerSize.h)})`;
   el.className = 'status ' + (on ? 'on' : 'off');
   redraw(); // the view box switches between the live window and the saved TV size
 }
@@ -784,6 +788,7 @@ function matchPlayerToGm() {
 // Size of the player view in CSS px: the live window when connected, otherwise the saved TV
 // resolution, so planning without the TV still shows the true table area.
 function viewSizeForBox() {
+  if (simOn()) return { w: playerScreen.w / playerScreen.dpr, h: playerScreen.h / playerScreen.dpr };
   if (playerConnected || !playerScreen) return playerSize;
   return { w: playerScreen.w / playerScreen.dpr, h: playerScreen.h / playerScreen.dpr };
 }
@@ -848,6 +853,7 @@ $('screenMethod').onchange = (e) => {
 };
 function toggleMeasureBar() {
   if (!playerConnected) return flashHint('Open the player display first.');
+  if (simOn() && !measureBarShown) return flashHint('The measuring bar needs the real TV: untick “Simulate the TV” once it is connected.', 5000);
   measureBarShown = !measureBarShown;
   // 90% of the screen width, in whole CSS px, so the bar is long (more accurate) but fits
   measureBarLen = Math.floor(playerSize.w * 0.9);
@@ -870,8 +876,38 @@ $('screenDiag').onchange = (e) => {
   const v = Number(e.target.value);
   setPref('screenDiag', v > 0 ? v : 0);
   updateInchLock();
+  sendSimulation();
   syncScreenUi();
 };
+// The simulated TV, as sent to the player window: its size in CSS px and a label.
+function simulatedTv() {
+  if (!simOn()) return null;
+  const diag = pref('screenMethod', 'diag') === 'diag' && Number(pref('screenDiag', 0));
+  return {
+    w: playerScreen.w / playerScreen.dpr, h: playerScreen.h / playerScreen.dpr,
+    label: `Simulated ${diag ? diag + '″ ' : ''}${playerScreen.w}×${playerScreen.h} TV`,
+  };
+}
+function sendSimulation() {
+  send({ t: 'simulate', tv: simulatedTv() });
+  setConnected(playerConnected);
+}
+$('simulateTv').checked = !!pref('simulateTv', false);
+$('simulateTv').onchange = (e) => {
+  setPref('simulateTv', e.target.checked);
+  if (e.target.checked) {
+    // fill in a 42″ 1080p TV where nothing is set yet
+    if (!playerScreen) { playerScreen = { w: 1920, h: 1080, dpr: 1 }; setPref('playerRes', playerScreen); }
+    if (pref('screenMethod', 'diag') === 'diag' && !Number(pref('screenDiag', 0))) { setPref('screenDiag', 42); $('screenDiag').value = 42; }
+    if (!inchOn()) setPref('inchSquares', true);
+    flashHint('Simulating the TV. Open the player display to see a scaled-down copy of its picture; untick this once the real TV is connected.', 7000);
+  }
+  applyInchSetting();
+  sendSimulation();
+  syncScreenUi();
+  redraw();
+};
+
 for (const id of ['resW', 'resH']) {
   $(id).onchange = () => {
     const w = Math.round(Number($('resW').value)), h = Math.round(Number($('resH').value));
@@ -879,6 +915,7 @@ for (const id of ['resW', 'resH']) {
     playerScreen = { w, h, dpr: playerScreen?.dpr || 1 };
     setPref('playerRes', playerScreen);
     updateInchLock();
+    sendSimulation();
     syncScreenUi();
     redraw();
   };

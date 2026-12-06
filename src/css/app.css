@@ -21,6 +21,10 @@ canvas#cover { position: fixed; inset: 0; width: 100%; height: 100%; }
 /* Screen measuring bar: exactly --len CSS px long, ends marked with ticks */
 #measureBar { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; z-index: 10; }
 #measureBar[hidden] { display: none; }
+/* Simulated TV: the board is letterboxed to the TV's shape with a label underneath */
+body.player.sim canvas#board { position: fixed; outline: 1px solid #3a4150; }
+#simLabel { position: fixed; left: 0; right: 0; bottom: 6px; text-align: center; color: #8a93a3; font: 600 14px system-ui, sans-serif; }
+#simLabel[hidden] { display: none; }
 #measureBar .bar { width: var(--len, 80vw); height: 6px; background: #fff; position: relative; box-sizing: border-box; }
 #measureBar .bar::before, #measureBar .bar::after { content: ''; position: absolute; top: -40px; width: 2px; height: 86px; background: #fff; }
 #measureBar .bar::before { left: 0; }

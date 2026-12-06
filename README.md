@@ -100,6 +100,11 @@ Choose the mode in the *Fog of war* panel:
 - **Blackout** (B): blank the player screen instantly.
 
 ### 1-inch squares for miniatures
+**No TV connected yet?** Tick **Simulate the TV** (Player display panel). It fills in a 42″ 1920×1080 TV
+with 1-inch squares if nothing is set, or uses the size and resolution you've entered. The blue box shows the
+TV's real table area, and the player window (on any monitor) shows a scaled-down copy of exactly what the TV
+will show. Untick it once the real TV is connected, then do the steps below.
+
 1. Open the player display fullscreen on the TV. Tablelight reads and remembers its resolution and display
    scaling. Planning without the TV connected? Type its **Resolution** instead (e.g. 1920 × 1080).
 2. Tell it the screen's physical size, one of two ways (*Player screen size from*):

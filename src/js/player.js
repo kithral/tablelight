@@ -8,6 +8,25 @@ const ctx = canvas.getContext('2d');
 const blackoutEl = document.getElementById('blackout');
 const waitingEl = document.getElementById('waiting');
 const measureBarEl = document.getElementById('measureBar');
+const simLabelEl = document.getElementById('simLabel');
+
+// Simulated TV (GM's "Simulate the TV"): draw exactly what a w×h CSS px TV would show,
+// scaled down to fit this window. null = normal (this window is the player screen).
+let sim = null;
+function layoutSim() {
+  document.body.classList.toggle('sim', !!sim);
+  simLabelEl.hidden = !sim;
+  if (!sim) {
+    canvas.style.cssText = '';
+    return;
+  }
+  const W = innerWidth, H = innerHeight - 30; // room for the label
+  const k = Math.min(W / sim.w, H / sim.h, 1);
+  const w = Math.floor(sim.w * k), h = Math.floor(sim.h * k);
+  Object.assign(canvas.style, { width: `${w}px`, height: `${h}px`, left: `${Math.floor((W - w) / 2)}px`, top: `${Math.floor((H - h) / 2)}px` });
+  simLabelEl.textContent = `${sim.label} — shown at ${Math.round(k * 100)}% size`;
+}
+addEventListener('resize', () => { layoutSim(); dirty = true; });
 const net = createTransport('player');
 const cover = new CoverLayer(document.getElementById('cover'));
 const coverImage = (c) => (c?.assetId ? images.get(c.assetId) : null);
@@ -87,6 +106,8 @@ async function handle(msg) {
         else fog.reset(scene.map.w, scene.map.h, true);
       }
       setView(scene.view, true);
+      sim = msg.simulate || null;
+      layoutSim();
       blackoutEl.hidden = !msg.blackout;
       waitingEl.hidden = true;
       if (msg.coverShown) cover.show(scene.cover, coverImage(scene.cover), false);
@@ -132,6 +153,11 @@ async function handle(msg) {
     case 'blackout':
       blackoutEl.hidden = !msg.on;
       break;
+    case 'simulate': // { tv: { w, h, label } | null }
+      sim = msg.tv;
+      layoutSim();
+      reportSize();
+      break;
     case 'measureBar': // { show, len }: len in CSS px
       measureBarEl.hidden = !msg.show;
       if (msg.len) measureBarEl.style.setProperty('--len', `${msg.len}px`);
@@ -141,6 +167,11 @@ async function handle(msg) {
 }
 
 function reportSize() {
+  if (sim) { // pretend to be the TV; no sw/sh, so the GM doesn't take this window's screen for the TV
+    net.send({ t: 'size', w: sim.w, h: sim.h, sim: true });
+    dirty = true;
+    return;
+  }
   const r = canvas.getBoundingClientRect();
   // w, h: CSS px of the view; sw, sh: the screen it's on (CSS px); dpr: physical px per CSS px
   net.send({ t: 'size', w: r.width, h: r.height, sw: screen.width, sh: screen.height, dpr: devicePixelRatio || 1 });
@@ -160,8 +191,10 @@ function frame() {
   if (scene && (dirty || gliding || pings.length || fading || sceneAnimates(scene, images))) {
     const { w, h } = fitCanvas(canvas);
     for (const g of ghosts) g._alpha = 1 - (now - g._t0) / FADE_MS;
+    // simulating: same view as the TV, scaled down to the letterboxed canvas
+    const cam = sim ? new Camera(camera.cx, camera.cy, camera.scale * (w / sim.w), camera.rot) : camera;
     render(ctx, w, h, scene, {
-      role: 'player', camera, images, fog, pings, measureLine, time: now, ghosts,
+      role: 'player', camera: cam, images, fog, pings, measureLine, time: now, ghosts,
       tokenAlpha: (t) => (fadeIn.has(t.id) ? Math.min(1, (now - fadeIn.get(t.id)) / FADE_MS) : 1),
     });
     dirty = false;

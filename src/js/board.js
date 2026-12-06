@@ -598,11 +598,17 @@ function drawPlayerRect(ctx, pts, px, label = '') {
   ctx.setLineDash([]);
   // mark the "top" edge of the player screen so rotation is obvious
   const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2;
-  ctx.fillStyle = '#4da3ff';
   ctx.font = `600 ${13 * px}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText('▲ player view' + label, mx, my + 4 * px);
+  const text = '▲ player view' + label;
+  const tw = ctx.measureText(text).width;
+  ctx.fillStyle = 'rgba(10, 14, 22, 0.8)'; // dark backing so the label reads on light maps
+  ctx.beginPath();
+  ctx.roundRect(mx - tw / 2 - 6 * px, my + 1 * px, tw + 12 * px, 19 * px, 4 * px);
+  ctx.fill();
+  ctx.fillStyle = '#4da3ff';
+  ctx.fillText(text, mx, my + 4 * px);
   ctx.restore();
 }
 
