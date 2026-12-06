@@ -63,10 +63,18 @@ Your own effects, kept once and usable in every scene (*Effects library* panel):
   disk. Linking 2,000 effects takes seconds; thumbnails are made as you scroll and then kept. Folders are rescanned
   at start-up (or with ⟳), so new files appear and deleted ones go. ✕ unlinks a folder without touching its files.
   For JB2A, link its `Library` folder: categories become e.g. `3rd Level / Fireball`.
+- **Colour variants** are one tile: effects that differ only in colour (`…_Regular_Blue`, `…_Dark_Purple`) or
+  length (`…_30ft`) show colour dots and e.g. “5 lengths”. Click a dot, or use *Variant* in the editor; the tile
+  remembers the colour you last used. Searching `fireball blue` shows the blue one. Packs' own `_Thumb` pictures
+  are used as tile pictures instead of showing up as effects.
+- **Snap effects to the grid** (on by default): image and video effects land like tokens, centred on a square
+  or on a grid corner depending on their size in squares (hexes: the hex centre), when placed, moved or resized.
+  Alt+wheel then resizes in half squares. Hold **Alt** while placing or dropping a move to put one anywhere.
 - **To library** (in the effect editor) saves an effect already on the map, with its size, blend, layer and opacity.
 - **Place**: click an effect, then click the map (Shift-click places several, Esc stops), or drag it onto the map.
 - Select an effect in the library to rename it, set its category and its default size (in squares), opacity,
-  layer and blend (also for linked effects; kept when the folder is rescanned). Search matches every word in
+  layer and blend (also for linked effects; kept when the folder is rescanned). Changes apply to every colour of
+  a grouped effect; the size only to variants of the same length. Search matches every word in
   names and categories (`fireball orange`), and the menu next to it shows one folder or only added effects.
 - **Export library… / Import library…** move added effects to another computer as one `.tlib.json` file.
   Linked folders aren't exported: link the same pack on the other computer.

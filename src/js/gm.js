@@ -443,6 +443,45 @@ async function addEffectsFromFiles(files, at) {
   objectsChanged();
 }
 
+/* ---------- Effect snapping ---------- */
+
+// Like tokens: an image effect's centre goes to a square's centre or a grid corner, per axis, depending
+// on whether it is an odd or even number of squares across (hex grids: the hex centre). Alt = free.
+const snapEffectsOn = () => pref('snapEffects', true);
+function snapPoint(x, y, w, h) {
+  const g = scene.grid;
+  if (isHex(g)) return hexCenter(g, x, y);
+  const gs = g.size;
+  const axis = (v, o, px) => {
+    const n = Math.round(px / gs);
+    return n % 2 === 1 || n < 1 ? o + (Math.floor((v - o) / gs) + 0.5) * gs : o + Math.round((v - o) / gs) * gs;
+  };
+  return { x: axis(x, g.ox, w), y: axis(y, g.oy, h) };
+}
+function effectBox(e) {
+  const m = images.get(e.assetId);
+  const s = m ? mediaSize(m) : null;
+  let w = e.w, h = e.h || (s?.w ? (e.w * s.h) / s.w : e.w);
+  if (Math.abs(((e.rot || 0) % 180) - 90) < 1) [w, h] = [h, w];
+  return { w, h };
+}
+function snapEffect(e) {
+  if (e.type !== 'image' || !snapEffectsOn()) return;
+  const { w, h } = effectBox(e);
+  Object.assign(e, snapPoint(e.x, e.y, w, h));
+}
+// Where a library effect lands when placed at p: snapped unless Alt is held or snapping is off.
+function libPlacePoint(item, media, p, free) {
+  if (free || !snapEffectsOn()) return { x: p.x, y: p.y };
+  const w = item.defaults.size * scene.grid.size;
+  const s = media ? mediaSize(media) : null;
+  return snapPoint(p.x, p.y, w, s?.w ? (w * s.h) / s.w : w);
+}
+let altDown = false;
+addEventListener('keydown', (e) => { if (e.key === 'Alt') { altDown = true; if (tool === 'libPlace') redraw(); } });
+addEventListener('keyup', (e) => { if (e.key === 'Alt') { altDown = false; if (tool === 'libPlace') redraw(); } });
+addEventListener('blur', () => { altDown = false; });
+
 /* ---------- Effects library ---------- */
 
 let library = []; // records from storage.listLibrary()
@@ -455,6 +494,65 @@ const LIB_SHOW = 240; // tiles rendered at once; search narrows the rest
 const guessBlend = (name) => (/fire|glow|light|magic|spark|flame|portal|aura|lightning/i.test(name) ? 'screen' : 'source-over');
 // "Fireball_01_Regular_Orange_800x800.webm" -> "Fireball 01 Regular Orange"
 const tidyName = (file) => file.replace(/\.[^.]+$/, '').replace(/_\d+x\d+$/i, '').replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
+// Linked files keep their words split for searching: "WitchBolt_01_Regular_Blue_30ft_1600x400" -> "Witch Bolt 01 Regular Blue 30ft"
+const splitCamel = (t) => t.replace(/([a-z])([A-Z])/g, '$1 $2');
+const fileTokens = (file) => file.replace(/\.[^.]+$/, '').replace(/_\d+x\d+$/i, '').split(/[_\s]+/).filter(Boolean);
+const linkedName = (file) => fileTokens(file).map(splitCamel).join(' ');
+
+/* Colour (and length) variants, named the JB2A way: Name_01_Regular_Blue_30ft. The colour is a word made of
+   colour names (BluePurple, GreenToBlue), maybe after Regular/Dark/Light/Bright; the length is NNft.
+   Effects that differ only in those are one tile with a colour picker. */
+const COLOUR_CSS = {
+  blue: '#3b82f6', green: '#22c55e', white: '#f4f4f5', red: '#ef4444', orange: '#f97316', yellow: '#facc15',
+  purple: '#a855f7', pink: '#ec4899', grey: '#9ca3af', gray: '#9ca3af', black: '#18181b', teal: '#14b8a6',
+  brown: '#92400e', cyan: '#22d3ee', gold: '#eab308', silver: '#cbd5e1', magenta: '#d946ef', violet: '#8b5cf6',
+};
+const COLOUR_MOD = new Set(['dark', 'light', 'to', 'rainbow']);
+const COLOUR_QUAL = new Set(['regular', 'dark', 'light', 'bright', 'pale']);
+const camelParts = (t) => t.match(/[A-Z][a-z]*|[a-z]+/g) || [];
+function isColourToken(t) {
+  const parts = camelParts(t);
+  return parts.length > 0 && parts.join('') === t && parts.every((p) => COLOUR_CSS[p.toLowerCase()] || COLOUR_MOD.has(p.toLowerCase()))
+    && parts.some((p) => COLOUR_CSS[p.toLowerCase()] || p.toLowerCase() === 'rainbow');
+}
+const variantCache = new Map();
+function variantOf(item) {
+  const src = item.link ? item.link.rel : `${item.category || ''}/${item.name}`;
+  const hit = variantCache.get(item.id);
+  if (hit && hit.src === src) return hit;
+  const slash = src.lastIndexOf('/');
+  const toks = fileTokens(src.slice(slash + 1));
+  let colour = null, range = null;
+  const ci = toks.findIndex((t, i) => i > 0 && isColourToken(t));
+  const drop = new Set();
+  if (ci > 0) {
+    const q = ci > 1 && COLOUR_QUAL.has(toks[ci - 1].toLowerCase()) ? ci - 1 : ci;
+    colour = toks.slice(q, ci + 1).filter((t) => t.toLowerCase() !== 'regular').map(splitCamel).join(' ');
+    for (let i = q; i <= ci; i++) drop.add(i);
+  }
+  const ri = toks.findIndex((t) => /^\d+ft$/i.test(t));
+  if (ri >= 0) { range = parseInt(toks[ri], 10); drop.add(ri); }
+  const base = toks.filter((_, i) => !drop.has(i));
+  const owner = item.link ? `${item.link.folder}:${src.slice(0, slash)}` : `own:${item.category || ''}`;
+  const v = { src, key: drop.size ? `${owner}|${base.join('_').toLowerCase()}` : `item|${item.id}`, colour, range, base: base.map(splitCamel).join(' ') };
+  variantCache.set(item.id, v);
+  return v;
+}
+const variantLabel = (it) => { const v = variantOf(it); return [v.colour, v.range != null ? `${v.range} ft` : null].filter(Boolean).join(' · ') || it.name; };
+function swatchCss(colour) {
+  const cols = colour.split(' ').map((w) => COLOUR_CSS[w.toLowerCase()]).filter(Boolean);
+  if (/rainbow/i.test(colour)) return 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)';
+  const dark = /\bdark\b/i.test(colour), light = /\blight\b/i.test(colour);
+  const tone = (c) => (dark ? `color-mix(in srgb, ${c} 60%, black)` : light ? `color-mix(in srgb, ${c} 60%, white)` : c);
+  return cols.length > 1 ? `linear-gradient(135deg, ${cols.map(tone).join(', ')})` : tone(cols[0] || '#888');
+}
+// Members of the variant group an item belongs to (itself alone if none), sorted by colour then length.
+function groupOf(item, pool = library) {
+  const k = variantOf(item).key;
+  return pool.filter((x) => variantOf(x).key === k).sort((a, b) => (variantOf(a).colour || '').localeCompare(variantOf(b).colour || '') || (variantOf(a).range ?? 0) - (variantOf(b).range ?? 0));
+}
+const groupName = (members) => (members.length > 1 ? members[0].groupName || variantOf(members[0]).base : members[0].name);
+const libPicks = pref('libPicks', {}); // variant group key -> last used item id
 const tidyCategory = (parts) => parts.map((p) => p.replace(/[_]+/g, ' ').trim()).filter(Boolean).join(' / ');
 const folderName = (p) => p.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ') || p; // "JB2A_DnD5e / Library"
 
@@ -520,25 +618,55 @@ async function addLibraryFiles(files) {
 const linkedId = (folder, rel) => `lnk:${folder}:${rel}`;
 
 async function syncLinkedFolder(folder) {
-  const rels = await window.tabletop.libScan(folder.id);
-  if (!rels) return { added: 0, removed: 0 };
+  const all = await window.tabletop.libScan(folder.id);
+  if (!all) return { added: 0, removed: 0 };
+  // Packs like JB2A ship "<name>_Thumb.webp" pictures: use them as tile pictures, not as effects.
+  const isThumb = (r) => /_thumb\.[a-z0-9]+$/i.test(r);
+  const thumbs = new Map(all.filter(isThumb).map((r) => [r.replace(/\.[^.]+$/, '').toLowerCase(), r]));
+  // Longest name prefix with a _Thumb picture (one picture covers all lengths), in the file's folder or
+  // up to two folders above it (JB2A keeps none in High_Res/ or Opacities/).
+  const thumbFor = (rel) => {
+    if (!/\.(webm|mp4|m4v)$/i.test(rel)) return null;
+    const dirs = rel.split('/');
+    const file = dirs.pop().replace(/\.[^.]+$/, '');
+    for (let up = 0; up <= 2 && up <= dirs.length; up++) {
+      const dir = dirs.slice(0, dirs.length - up).join('/');
+      let stem = file;
+      for (;;) {
+        const t = thumbs.get(`${dir ? dir + '/' : ''}${stem}_thumb`.toLowerCase());
+        if (t) return t;
+        const i = stem.lastIndexOf('_');
+        if (i <= 0) break;
+        stem = stem.slice(0, i);
+      }
+    }
+    return null;
+  };
+  const rels = all.filter((r) => !isThumb(r));
   const have = new Map(library.filter((x) => x.link?.folder === folder.id).map((x) => [x.id, x]));
   const seen = new Set();
-  const fresh = [];
+  const fresh = [], changed = [];
   for (const rel of rels) {
     const id = linkedId(folder.id, rel);
     seen.add(id);
-    if (have.has(id)) continue;
     const parts = rel.split('/');
     const file = parts.pop();
-    const name = tidyName(file);
+    const thumbRel = thumbFor(rel);
+    const old = have.get(id);
+    if (old) { // keep the GM's edits; fill in what older versions didn't know
+      let dirty = false;
+      if (thumbRel && old.thumbRel !== thumbRel) { old.thumbRel = thumbRel; dirty = true; }
+      if (old.name === tidyName(file) && old.name !== linkedName(file)) { old.name = linkedName(file); dirty = true; }
+      if (dirty) changed.push(old);
+      continue;
+    }
     fresh.push({
-      id, name, category: tidyCategory(parts), mime: guessMime(file), link: { folder: folder.id, rel },
+      id, name: linkedName(file), category: tidyCategory(parts), mime: guessMime(file), link: { folder: folder.id, rel }, thumbRel,
       thumb: null, added: Date.now(), defaults: { size: 3, blend: guessBlend(rel), layer: 'below', opacity: 1 },
     });
   }
   const gone = [...have.keys()].filter((id) => !seen.has(id));
-  if (fresh.length) await store.putLibraryItems(fresh);
+  if (fresh.length || changed.length) await store.putLibraryItems([...fresh, ...changed]);
   if (gone.length) await store.deleteLibraryItems(gone);
   return { added: fresh.length, removed: gone.length };
 }
@@ -625,7 +753,9 @@ async function runThumbs() {
   while (thumbQueue.length) {
     const { item, img } = thumbQueue.shift();
     try {
-      const media = await decodeMedia(await libraryAsset(item));
+      let asset = null;
+      if (item.thumbRel) asset = await window.tabletop.libRead(item.link.folder, item.thumbRel).catch(() => null);
+      const media = await decodeMedia(asset || (await libraryAsset(item)));
       item.thumb = await makeThumb(media);
       disposeMedia(media);
       await store.putLibraryItem(item);
@@ -660,49 +790,98 @@ function renderLibrary() {
   const q = $('libSearch').value.trim().toLowerCase();
   const terms = q.split(/\s+/).filter(Boolean);
   const src = $('libSource').value;
-  const items = library.filter((x) => {
+  const matches = library.filter((x) => {
     if (src === 'own' ? x.link : src && x.link?.folder !== src) return false;
-    const hay = `${x.name} ${x.category || ''}`.toLowerCase();
+    const hay = `${x.name} ${x.groupName || ''} ${x.category || ''} ${x.link?.rel || ''}`.toLowerCase();
     return terms.every((t) => hay.includes(t));
   });
+  const groups = new Map(); // key -> matching members, in library order
+  for (const x of matches) {
+    const k = variantOf(x).key;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(x);
+  }
+  const tilesData = [...groups.values()];
   thumbObserver.disconnect();
-  $('libGrid').replaceChildren(...items.slice(0, LIB_SHOW).map((x) => {
+  $('libGrid').replaceChildren(...tilesData.slice(0, LIB_SHOW).map((found) => {
+    const members = groupOf(found[0]);
+    const key = variantOf(found[0]).key;
+    const sel = members.find((m) => m.id === libSel);
+    const rep = sel || found.find((m) => m.id === libPicks[key]) || found[0]; // search hits only, so "fireball blue" shows blue
     const el = document.createElement('div');
-    el.className = 'lib-tile' + (x.id === libSel ? ' active' : '') + (thumbFailed.has(x.id) ? ' broken' : '');
-    el.dataset.id = x.id;
+    el.className = 'lib-tile' + (sel ? ' active' : '') + (thumbFailed.has(rep.id) ? ' broken' : '');
+    el.dataset.id = rep.id;
     el.draggable = true;
-    el.title = `${x.name}${x.category ? ` (${x.category})` : ''}${x.link ? ' · linked' : ''}: click, then click the map to place. Or drag it onto the map.`;
+    const label = groupName(members);
+    el.title = `${label}${members.length > 1 ? ` (${variantLabel(rep)}; ${members.length} variants)` : ''}${rep.category ? ` · ${rep.category}` : ''}${rep.link ? ' · linked' : ''}\nClick, then click the map to place. Or drag it onto the map.`;
     const img = document.createElement('img');
     img.alt = '';
-    if (x.thumb) img.src = x.thumb;
+    if (rep.thumb) img.src = rep.thumb;
     else thumbObserver.observe(el);
     const name = document.createElement('span');
-    name.textContent = x.name;
+    name.textContent = label;
     el.append(img, name);
-    if (x.category) {
+    if (members.length > 1) {
+      const colours = [...new Set(members.map((m) => variantOf(m).colour).filter(Boolean))];
+      const ranges = [...new Set(members.map((m) => variantOf(m).range).filter((r) => r != null))];
+      const sw = document.createElement('div');
+      sw.className = 'lib-swatches';
+      for (const c of colours.slice(0, 8)) {
+        const dot = document.createElement('i');
+        dot.style.background = swatchCss(c);
+        dot.title = c;
+        if (variantOf(rep).colour === c) dot.className = 'on';
+        dot.onclick = (e) => {
+          e.stopPropagation();
+          const r = variantOf(rep).range;
+          const pick = members.find((m) => variantOf(m).colour === c && variantOf(m).range === r) || members.find((m) => variantOf(m).colour === c);
+          chooseLibItem(pick);
+        };
+        sw.append(dot);
+      }
+      if (colours.length > 8) sw.append(Object.assign(document.createElement('b'), { textContent: `+${colours.length - 8}` }));
+      if (ranges.length > 1) sw.append(Object.assign(document.createElement('b'), { textContent: `${ranges.length} lengths`, title: ranges.map((r) => `${r} ft`).join(', ') }));
+      el.append(sw);
+    }
+    if (rep.category) {
       const cat = document.createElement('small');
-      cat.textContent = x.category;
+      cat.textContent = rep.category;
       el.append(cat);
     }
-    el.onclick = () => { libSel = x.id; renderLibrary(); armLibrary(x); };
-    el.ondragstart = (e) => { e.dataTransfer.setData('text/x-tablelight-lib', x.id); e.dataTransfer.effectAllowed = 'copy'; };
+    el.onclick = () => chooseLibItem(rep);
+    el.ondragstart = (e) => { e.dataTransfer.setData('text/x-tablelight-lib', rep.id); e.dataTransfer.effectAllowed = 'copy'; };
     return el;
   }));
-  $('libMore').hidden = items.length <= LIB_SHOW;
-  $('libMore').textContent = `Showing ${LIB_SHOW} of ${items.length}. Type in the search box to narrow it down (e.g. “fireball orange”).`;
+  $('libMore').hidden = tilesData.length <= LIB_SHOW;
+  $('libMore').textContent = `Showing ${LIB_SHOW} of ${tilesData.length}. Type in the search box to narrow it down (e.g. “fireball orange”).`;
   $('libEmpty').hidden = library.length > 0;
   $('libCategories').replaceChildren(...[...new Set(library.map((x) => x.category).filter(Boolean))].slice(0, 500).map((c) => Object.assign(document.createElement('option'), { value: c })));
   const it = library.find((x) => x.id === libSel);
   $('libEditor').hidden = !it;
   if (it) {
-    $('libName').value = it.name;
+    const members = groupOf(it);
+    $('libName').value = groupName(members);
     $('libCategory').value = it.category || '';
     $('libSize').value = it.defaults.size;
     $('libOpacity').value = it.defaults.opacity;
     $('libLayer').value = it.defaults.layer;
     $('libBlend').value = it.defaults.blend;
     $('libDelete').textContent = it.link ? 'Hide from library' : 'Remove from library';
+    $('libVariantWrap').hidden = members.length < 2;
+    if (members.length > 1) {
+      $('libVariant').replaceChildren(...members.map((m) => Object.assign(document.createElement('option'), { value: m.id, textContent: variantLabel(m) })));
+      $('libVariant').value = it.id;
+    }
   }
+}
+
+// Select a library item (remembering it as its group's colour) and get ready to place it.
+function chooseLibItem(item) {
+  libSel = item.id;
+  libPicks[variantOf(item).key] = item.id;
+  setPref('libPicks', libPicks);
+  renderLibrary();
+  armLibrary(item);
 }
 
 async function libraryMedia(item) {
@@ -741,14 +920,23 @@ async function placeFromLibrary(item, at) {
   return e;
 }
 
+// Edits apply to every colour of a variant group; the size only to those of the same length.
 const libField = (id, apply, evt = 'change') => $(id).addEventListener(evt, async () => {
   const it = library.find((x) => x.id === libSel);
   if (!it) return;
-  apply(it, $(id));
-  await store.putLibraryItem(it);
+  const members = groupOf(it);
+  const targets = id === 'libSize' ? members.filter((m) => variantOf(m).range === variantOf(it).range) : members;
+  for (const m of targets) apply(m, $(id), members.length > 1);
+  await store.putLibraryItems(targets);
+  if (libArmed && targets.includes(libArmed.item)) redraw();
   if (id === 'libName' || id === 'libCategory') await refreshLibrary();
 });
-libField('libName', (it, el) => { it.name = el.value.trim() || it.name; });
+libField('libName', (it, el, grouped) => {
+  const v = el.value.trim();
+  if (!v) return;
+  if (grouped) it.groupName = v;
+  else it.name = v;
+});
 libField('libCategory', (it, el) => { it.category = el.value.trim(); });
 libField('libSize', (it, el) => { const v = Number(el.value); if (v > 0) it.defaults.size = v; });
 libField('libOpacity', (it, el) => { it.defaults.opacity = Number(el.value); });
@@ -756,6 +944,9 @@ libField('libLayer', (it, el) => { it.defaults.layer = el.value; });
 libField('libBlend', (it, el) => { it.defaults.blend = el.value; });
 $('libSearch').oninput = renderLibrary;
 $('libSource').onchange = renderLibrary;
+$('libVariant').onchange = (e) => { const m = library.find((x) => x.id === e.target.value); if (m) chooseLibItem(m); };
+$('snapEffects').checked = snapEffectsOn();
+$('snapEffects').onchange = (e) => setPref('snapEffects', e.target.checked);
 $('libPlace').onclick = () => { const it = library.find((x) => x.id === libSel); if (it) armLibrary(it); };
 $('libDelete').onclick = async () => {
   const it = library.find((x) => x.id === libSel);
@@ -1471,7 +1662,7 @@ canvas.addEventListener('pointerdown', (e) => {
       break;
     case 'libPlace':
       if (!libArmed) break;
-      placeFromLibrary(libArmed.item, { x: p.x, y: p.y }).then((eff) => {
+      placeFromLibrary(libArmed.item, libPlacePoint(libArmed.item, libArmed.media, p, e.altKey)).then((eff) => {
         if (e.shiftKey) return; // keep placing
         setTool('select');
         select([eff.id]);
@@ -1602,7 +1793,7 @@ canvas.addEventListener('pointermove', (e) => {
   redraw();
 });
 
-canvas.addEventListener('pointerup', () => {
+canvas.addEventListener('pointerup', (ev) => {
   const d = drag;
   drag = null;
   canvas.style.cursor = '';
@@ -1627,7 +1818,8 @@ canvas.addEventListener('pointerup', () => {
     case 'move':
       if (d.moved) {
         for (const { o } of d.items) {
-          if (o.kind) Object.assign(o, snapToken(scene.grid, o.x, o.y, o.size)); // tokens snap; effects stay put
+          if (o.kind) Object.assign(o, snapToken(scene.grid, o.x, o.y, o.size));
+          else if (!ev.altKey) snapEffect(o); // image effects snap too (Alt: free)
         }
         objectsChanged();
         if (scene.vision.enabled) updateExploration();
@@ -1710,7 +1902,12 @@ canvas.addEventListener('wheel', (e) => {
       if (e.shiftKey) eff.rot = ((eff.rot || 0) + (delta > 0 ? 15 : -15) + 360) % 360;
       else if (eff.type === 'template') eff.size = Math.max(5, eff.size + (delta > 0 ? -5 : 5));
       else if (eff.type === 'light') { const f = delta > 0 ? 0.9 : 1.1; eff.bright = Math.round(eff.bright * f); eff.dim = Math.max(5, Math.round(eff.dim * f)); }
-      else eff.w = Math.max(10, eff.w * (delta > 0 ? 0.92 : 1.08));
+      else if (snapEffectsOn()) { // half a square per notch, re-snapped
+        const sq = Math.max(0.5, Math.round((eff.w / scene.grid.size) * 2) / 2 + (delta > 0 ? -0.5 : 0.5));
+        eff.w = sq * scene.grid.size;
+        eff.h = undefined;
+        snapEffect(eff);
+      } else eff.w = Math.max(10, eff.w * (delta > 0 ? 0.92 : 1.08));
     }
     objectsChanged();
     return;
@@ -1744,7 +1941,10 @@ stage.addEventListener('drop', async (e) => {
     const it = library.find((x) => x.id === libId);
     if (!scene.map) return flashHint('Load a map first.');
     if (it) {
-      try { select([(await placeFromLibrary(it, toMap(e))).id]); } catch (err) { flashHint(err.message, 6000); }
+      try {
+        const media = await libraryMedia(it).catch(() => null);
+        select([(await placeFromLibrary(it, libPlacePoint(it, media, toMap(e), e.altKey))).id]);
+      } catch (err) { flashHint(err.message, 6000); }
     }
     return;
   }
@@ -1803,7 +2003,7 @@ const HINTS = {
   measure: 'Drag to measure. Players see it too unless turned off.',
   ping: 'Click to ping a spot on both screens.',
   calibrate: 'Zoom in and drag a box exactly over ONE grid square printed on the map (for hex grids: a box tightly around one hex).',
-  libPlace: 'Click the map to place the effect (Shift-click to place more). Esc cancels.',
+  libPlace: 'Click the map to place the effect (Shift-click to place more; hold Alt to place off the grid). Esc cancels.',
 };
 
 function setTool(t) {
@@ -2179,7 +2379,7 @@ effectField('eOpacity', 'opacity', (el) => Number(el.value));
 effectField('eShape', 'shape', (el) => el.value, 'change');
 effectField('eSize', 'size', (el) => Math.max(5, Number(el.value) || 5));
 effectField('eColor', 'color', (el) => el.value);
-effectField('eWidth', 'w', (el) => Math.max(0.25, Number(el.value) || 1) * scene.grid.size, 'input', (o) => { if (o.h) o.h = undefined; });
+effectField('eWidth', 'w', (el) => Math.max(0.25, Number(el.value) || 1) * scene.grid.size, 'change', (o) => { if (o.h) o.h = undefined; snapEffect(o); });
 effectField('eBlend', 'blend', (el) => el.value, 'change');
 effectField('eBright', 'bright', (el) => Math.max(0, Number(el.value) || 0));
 effectField('eDim', 'dim', (el) => Math.max(0, Number(el.value) || 0));
@@ -2296,16 +2496,17 @@ function overlay(c, px) {
   if (tool === 'libPlace' && libArmed && mouseMap) {
     const { w: mw, h: mh } = mediaSize(libArmed.media);
     const w = libArmed.item.defaults.size * scene.grid.size, h = mw ? (w * mh) / mw : w;
+    const at = libPlacePoint(libArmed.item, libArmed.media, mouseMap, altDown);
     c.save();
     c.globalAlpha = 0.6 * libArmed.item.defaults.opacity;
     c.globalCompositeOperation = libArmed.item.defaults.blend;
-    c.drawImage(libArmed.media, mouseMap.x - w / 2, mouseMap.y - h / 2, w, h);
+    c.drawImage(libArmed.media, at.x - w / 2, at.y - h / 2, w, h);
     c.restore();
     c.save();
     c.strokeStyle = '#4da3ff';
     c.lineWidth = 1.5 * px;
     c.setLineDash([6 * px, 4 * px]);
-    c.strokeRect(mouseMap.x - w / 2, mouseMap.y - h / 2, w, h);
+    c.strokeRect(at.x - w / 2, at.y - h / 2, w, h);
     c.restore();
   }
   if (preview) {

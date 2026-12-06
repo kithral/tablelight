@@ -259,6 +259,7 @@
         <label class="btn" title="Add images, animated GIFs or videos (.webm with transparency works best) to the library">+ Add files…<input type="file" id="libFiles" accept="image/*,video/webm,video/mp4" multiple hidden></label>
         <label class="btn" title="Add every image and video in a folder (e.g. an effects pack); subfolder names become categories">+ Add folder…<input type="file" id="libFolder" webkitdirectory multiple hidden></label>
       </div>
+      <label class="check" title="Image and video effects land on the grid like tokens: centred on a square or on a grid corner, depending on their size. Hold Alt while placing or moving one to put it anywhere."><input type="checkbox" id="snapEffects"> Snap effects to the grid (Alt: free)</label>
       <div id="libLinkWrap" hidden>
         <button id="libLink" style="width: 100%" title="Use a folder of effects where it is (e.g. an unzipped JB2A pack) without copying it. New files appear when you rescan.">+ Link folder (no copying)…</button>
         <ul id="libFolders" class="list"></ul>
@@ -271,6 +272,7 @@
       <p class="muted small" id="libMore" hidden></p>
       <p class="muted small" id="libEmpty">The library is empty. Add files, or select an effect on the map and click “To library”.</p>
       <div id="libEditor" hidden>
+        <label class="field" id="libVariantWrap" hidden title="Colour (and length) of this effect. The swatches on the tile do the same.">Variant <select id="libVariant"></select></label>
         <div class="row">
           <label class="field">Name <input type="text" id="libName"></label>
           <label class="field" title="Group effects, e.g. Fire, Magic, Weather">Category <input type="text" id="libCategory" list="libCategories" placeholder="e.g. Fire"></label>
