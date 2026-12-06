@@ -214,3 +214,11 @@ src/js/cover.js      title cover and reveal animations
 src/js/storage.js    IndexedDB + import/export
 src/js/transport.js  Electron IPC or BroadcastChannel (browser)
 ```
+
+## License
+Tablelight is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your
+option) any later version. See [LICENSE](LICENSE).
+
+Tablelight ships no third-party art. Effect packs such as JB2A, Foundry VTT modules and adventure maps you use
+with it stay under their own licenses.

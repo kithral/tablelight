@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Battle map display for tabletop RPGs: GM view on one screen, player view on another.",
   "main": "electron/main.js",
+  "license": "GPL-3.0-or-later",
   "scripts": {
     "start": "electron . --ozone-platform=x11",
     "start:wayland": "electron . --ozone-platform=wayland",

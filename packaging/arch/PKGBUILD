@@ -5,6 +5,7 @@ pkgrel=1
 pkgdesc='Battle map display for in-person tabletop RPGs: GM screen and player screen'
 arch=('any')
 url='https://github.com/kithral/tablelight'
+license=('GPL-3.0-or-later')
 depends=('electron44')
 source=()
 
