@@ -69,7 +69,12 @@ Your own effects, kept once and usable in every scene (*Effects library* panel):
   are used as tile pictures instead of showing up as effects.
 - **Snap effects to the grid** (on by default): image and video effects land like tokens, centred on a square
   or on a grid corner depending on their size in squares (hexes: the hex centre), when placed, moved or resized.
-  Alt+wheel then resizes in half squares. Hold **Alt** while placing or dropping a move to put one anywhere.
+  Sizes are whole squares (Alt+wheel: one square per notch). Hold **Alt** while placing or dropping a move to
+  put one anywhere.
+- **Area**: while placing, and when selected, the dotted line outlines the squares the effect covers. A
+  **circle** (e.g. an aura 6 squares across from the caster) covers the squares whose centres are inside it, so
+  the outline steps around the circle along the grid lines (hexes the same way). Auto makes round pictures
+  circles and long ones (beams) a plain box; choose Circle, Square or Box per effect or as a library default.
 - **To library** (in the effect editor) saves an effect already on the map, with its size, blend, layer and opacity.
 - **Place**: click an effect, then click the map (Shift-click places several, Esc stops), or drag it onto the map.
 - Select an effect in the library to rename it, set its category and its default size (in squares), opacity,

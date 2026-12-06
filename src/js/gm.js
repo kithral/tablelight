@@ -2,7 +2,7 @@
 import {
   Camera, Fog, render, fitCanvas, emptyScene, defaultGrid, defaultAtmosphere, uid,
   defaultCover, snapToken, cellCenter, tokenRadius, decodeMedia, mediaSize, disposeMedia, sceneAnimates,
-  hitEffect, doorAt, wallColor, sightRegions, tokenVisionFt, DEFAULT_VISION_FT, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
+  hitEffect, effectArea, drawArea, doorAt, wallColor, sightRegions, tokenVisionFt, DEFAULT_VISION_FT, LIGHT_PRESETS, TEMPLATE_SHAPES, isHex, hexesInRect, hexCorners, hexCenter,
 } from './board.js';
 import { distToSegment } from './vision.js';
 import { createTransport } from './transport.js';
@@ -866,6 +866,7 @@ function renderLibrary() {
     $('libOpacity').value = it.defaults.opacity;
     $('libLayer').value = it.defaults.layer;
     $('libBlend').value = it.defaults.blend;
+    $('libArea').value = it.defaults.area || '';
     $('libDelete').textContent = it.link ? 'Hide from library' : 'Remove from library';
     $('libVariantWrap').hidden = members.length < 2;
     if (members.length > 1) {
@@ -915,6 +916,7 @@ async function placeFromLibrary(item, at) {
     x: at.x, y: at.y, w: d.size * scene.grid.size, rot: 0, opacity: d.opacity,
     blend: d.blend, layer: d.layer, hidden: false, locked: false,
   };
+  if (d.area) e.area = d.area;
   scene.effects.push(e);
   objectsChanged();
   return e;
@@ -938,7 +940,8 @@ libField('libName', (it, el, grouped) => {
   else it.name = v;
 });
 libField('libCategory', (it, el) => { it.category = el.value.trim(); });
-libField('libSize', (it, el) => { const v = Number(el.value); if (v > 0) it.defaults.size = v; });
+libField('libSize', (it, el) => { const v = Math.round(Number(el.value)); if (v >= 1) it.defaults.size = v; el.value = it.defaults.size; });
+libField('libArea', (it, el) => { if (el.value) it.defaults.area = el.value; else delete it.defaults.area; });
 libField('libOpacity', (it, el) => { it.defaults.opacity = Number(el.value); });
 libField('libLayer', (it, el) => { it.defaults.layer = el.value; });
 libField('libBlend', (it, el) => { it.defaults.blend = el.value; });
@@ -973,7 +976,7 @@ $('eToLibrary').onclick = async () => {
   const a = assets.get(e.assetId);
   const rec = await addToLibrary({
     name: e.name || 'Effect', mime: a.mime, bytes: a.bytes,
-    defaults: { size: Math.round((e.w / scene.grid.size) * 100) / 100, blend: e.blend || 'source-over', layer: e.layer, opacity: e.opacity },
+    defaults: { size: Math.max(1, Math.round(e.w / scene.grid.size)), ...(e.area ? { area: e.area } : {}), blend: e.blend || 'source-over', layer: e.layer, opacity: e.opacity },
   });
   await refreshLibrary(rec.id);
   flashHint(`“${rec.name}” saved to the effects library.`);
@@ -1902,8 +1905,8 @@ canvas.addEventListener('wheel', (e) => {
       if (e.shiftKey) eff.rot = ((eff.rot || 0) + (delta > 0 ? 15 : -15) + 360) % 360;
       else if (eff.type === 'template') eff.size = Math.max(5, eff.size + (delta > 0 ? -5 : 5));
       else if (eff.type === 'light') { const f = delta > 0 ? 0.9 : 1.1; eff.bright = Math.round(eff.bright * f); eff.dim = Math.max(5, Math.round(eff.dim * f)); }
-      else if (snapEffectsOn()) { // half a square per notch, re-snapped
-        const sq = Math.max(0.5, Math.round((eff.w / scene.grid.size) * 2) / 2 + (delta > 0 ? -0.5 : 0.5));
+      else if (snapEffectsOn()) { // one square per notch, re-snapped
+        const sq = Math.max(1, Math.round(eff.w / scene.grid.size) + (delta > 0 ? -1 : 1));
         eff.w = sq * scene.grid.size;
         eff.h = undefined;
         snapEffect(eff);
@@ -2379,7 +2382,8 @@ effectField('eOpacity', 'opacity', (el) => Number(el.value));
 effectField('eShape', 'shape', (el) => el.value, 'change');
 effectField('eSize', 'size', (el) => Math.max(5, Number(el.value) || 5));
 effectField('eColor', 'color', (el) => el.value);
-effectField('eWidth', 'w', (el) => Math.max(0.25, Number(el.value) || 1) * scene.grid.size, 'change', (o) => { if (o.h) o.h = undefined; snapEffect(o); });
+effectField('eArea', 'area', (el) => el.value || undefined, 'change');
+effectField('eWidth', 'w', (el) => Math.max(1, Math.round(Number(el.value) || 1)) * scene.grid.size, 'change', (o) => { if (o.h) o.h = undefined; snapEffect(o); });
 effectField('eBlend', 'blend', (el) => el.value, 'change');
 effectField('eBright', 'bright', (el) => Math.max(0, Number(el.value) || 0));
 effectField('eDim', 'dim', (el) => Math.max(0, Number(el.value) || 0));
@@ -2448,7 +2452,7 @@ function syncSelectionUi() {
     $('eLocked').checked = !!e.locked;
     if (e.type === 'template') { $('eShape').value = e.shape; $('eSize').value = e.size; }
     if (e.type !== 'image') $('eColor').value = e.color;
-    if (e.type === 'image') { $('eWidth').value = +(e.w / scene.grid.size).toFixed(2); $('eBlend').value = e.blend || 'source-over'; }
+    if (e.type === 'image') { $('eWidth').value = +(e.w / scene.grid.size).toFixed(2); $('eBlend').value = e.blend || 'source-over'; $('eArea').value = e.area || ''; }
     if (e.type === 'light') { $('eBright').value = e.bright; $('eDim').value = e.dim; $('eFlicker').checked = !!e.flicker; }
   }
 }
@@ -2502,12 +2506,14 @@ function overlay(c, px) {
     c.globalCompositeOperation = libArmed.item.defaults.blend;
     c.drawImage(libArmed.media, at.x - w / 2, at.y - h / 2, w, h);
     c.restore();
-    c.save();
-    c.strokeStyle = '#4da3ff';
-    c.lineWidth = 1.5 * px;
-    c.setLineDash([6 * px, 4 * px]);
-    c.strokeRect(at.x - w / 2, at.y - h / 2, w, h);
-    c.restore();
+    if (!drawArea(c, scene.grid, at.x, at.y, w, h, effectArea({ area: libArmed.item.defaults.area }, libArmed.media), px, '#4da3ff')) {
+      c.save();
+      c.strokeStyle = '#4da3ff';
+      c.lineWidth = 1.5 * px;
+      c.setLineDash([6 * px, 4 * px]);
+      c.strokeRect(at.x - w / 2, at.y - h / 2, w, h);
+      c.restore();
+    }
   }
   if (preview) {
     c.save();

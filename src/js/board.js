@@ -657,6 +657,67 @@ export function hitEffect(grid, e, img, p, px) {
   return false;
 }
 
+/* ---------- Area outline of image effects ---------- */
+// An area effect (e.g. an aura 6 squares across) covers the squares/hexes whose centres are inside its circle,
+// like Foundry's template highlight; 'square' covers its whole box. 'none' = just the picture's box.
+// Auto: round-ish pictures are circles, long ones (beams, lines) are just a box.
+export function effectArea(e, img) {
+  if (e.area) return e.area;
+  const s = img ? mediaSize(img) : null;
+  const k = s?.w ? s.h / s.w : 1;
+  return k > 0.85 && k < 1.18 ? 'circle' : 'none';
+}
+
+export function areaCells(grid, cx, cy, w, h, area) {
+  const eps = grid.size * 0.01;
+  const inside = area === 'circle'
+    ? (x, y) => Math.hypot(x - cx, y - cy) <= w / 2 + eps
+    : (x, y) => Math.abs(x - cx) <= w / 2 + eps && Math.abs(y - cy) <= h / 2 + eps;
+  const g = grid.size;
+  const x1 = cx - w / 2 - g, x2 = cx + w / 2 + g, y1 = cy - h / 2 - g, y2 = cy + h / 2 + g;
+  if (isHex(grid)) return hexesInRect(grid, x1, y1, x2, y2).filter((c) => inside(c.x, c.y));
+  const out = [];
+  for (let i = Math.floor((x1 - grid.ox) / g); i <= Math.ceil((x2 - grid.ox) / g); i++) {
+    for (let j = Math.floor((y1 - grid.oy) / g); j <= Math.ceil((y2 - grid.oy) / g); j++) {
+      const x = grid.ox + (i + 0.5) * g, y = grid.oy + (j + 0.5) * g;
+      if (inside(x, y)) out.push({ x, y });
+    }
+  }
+  return out;
+}
+
+// Outer edges of a set of cells: edges shared by two cells cancel out.
+export function areaOutline(grid, cells) {
+  const edges = new Map();
+  const g = grid.size / 2;
+  for (const c of cells) {
+    const p = isHex(grid) ? hexCorners(grid, c.x, c.y) : [c.x - g, c.y - g, c.x + g, c.y - g, c.x + g, c.y + g, c.x - g, c.y + g];
+    const n = p.length / 2;
+    for (let k = 0; k < n; k++) {
+      const ax = p[2 * k], ay = p[2 * k + 1], bx = p[(2 * k + 2) % p.length], by = p[(2 * k + 3) % p.length];
+      const key = `${Math.round((ax + bx) * 2)},${Math.round((ay + by) * 2)}`;
+      edges.set(key, edges.has(key) ? null : [ax, ay, bx, by]);
+    }
+  }
+  return [...edges.values()].filter(Boolean);
+}
+
+// Dashed outline of the area an effect of w×h map px centred at (cx, cy) covers. Returns false if none.
+export function drawArea(ctx, grid, cx, cy, w, h, area, px, color) {
+  if (area === 'none') return false;
+  const segs = areaOutline(grid, areaCells(grid, cx, cy, w, h, area));
+  if (!segs.length) return false;
+  ctx.save();
+  ctx.lineWidth = 2 * px;
+  ctx.strokeStyle = color;
+  ctx.setLineDash([8 * px, 5 * px]);
+  ctx.beginPath();
+  for (const [ax, ay, bx, by] of segs) { ctx.moveTo(ax, ay); ctx.lineTo(bx, by); }
+  ctx.stroke();
+  ctx.restore();
+  return true;
+}
+
 function drawEffect(ctx, grid, e, img, { gm, selected, px }) {
   const ghost = e.hidden && gm;
   ctx.save();
@@ -683,10 +744,20 @@ function drawEffect(ctx, grid, e, img, { gm, selected, px }) {
     }
     if (gm && (selected || ghost)) {
       ctx.globalAlpha = 1;
-      ctx.lineWidth = 2 * px;
-      ctx.strokeStyle = selected ? '#ffd34d' : 'rgba(255,255,255,0.5)';
-      ctx.setLineDash([8 * px, 5 * px]);
-      ctx.strokeRect(-w / 2, -h / 2, w, h);
+      const color = selected ? '#ffd34d' : 'rgba(255,255,255,0.5)';
+      const rot = ((e.rot || 0) * Math.PI) / 180;
+      const turned = Math.abs(((e.rot || 0) % 180) - 90) < 1;
+      ctx.rotate(-rot); // the area follows the grid, not the picture's rotation
+      ctx.translate(-e.x, -e.y);
+      const drawn = drawArea(ctx, grid, e.x, e.y, turned ? h : w, turned ? w : h, effectArea(e, img), px, color);
+      ctx.translate(e.x, e.y);
+      ctx.rotate(rot);
+      if (!drawn) {
+        ctx.lineWidth = 2 * px;
+        ctx.strokeStyle = color;
+        ctx.setLineDash([8 * px, 5 * px]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      }
     }
   } else if (e.type === 'light' && gm) {
     if (selected) {
