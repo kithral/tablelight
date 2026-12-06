@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Tablelight: a battle-map display for in-person tabletop RPGs. The GM window (laptop) controls the scene; a separate player window (TV/projector/table screen) shows only what the GM sends. Plain HTML/Canvas/ES modules with **no build step, no bundler, no runtime npm dependencies**, inside a thin Electron shell. `README.md` documents user-facing features and shortcuts; keep it current when features change.
+Tablelight: a battle-map display for in-person tabletop RPGs. The GM window (laptop) controls the scene; a separate player window (TV/projector/table screen) shows only what the GM sends. Plain HTML/Canvas/ES modules with **no build step, no bundler, no runtime npm dependencies**, inside a thin Electron shell. Runs on Linux, Windows and macOS. `README.md` documents user-facing features and shortcuts; keep it current when features change.
 
 ## Commands
 
@@ -12,13 +12,20 @@ Tablelight: a battle-map display for in-person tabletop RPGs. The GM window (lap
 npm start              # Electron via XWayland (auto-places player window on 2nd display)
 npm run start:wayland  # native Wayland (player window must be dragged manually, F = fullscreen)
 npm run web            # no Electron: static server on http://localhost:8642/gm.html (PORT env overrides)
+npm run dist           # packages for the current OS into dist/ (needs `npm install`)
 ```
 
 On Arch the system `electron` package suffices; otherwise `npm install` first. There are no tests, linter or build configured. Verify changes by running the app (the `web` mode is quickest; the player window opens from the GM UI).
 
 ## Packaging and releases
 
-`packaging/arch/PKGBUILD` builds an Arch package from the checkout (no download; the repo is private) on top of the system `electron44`: app files in `/usr/lib/tablelight`, launcher `packaging/tablelight.sh`, desktop entry and SVG icon (`electron/icon.png` is the window icon, rendered from `packaging/tablelight.svg`). Licensed GPL-3.0-or-later (`LICENSE`, `package.json`, PKGBUILD, README); no per-file license headers. To release: bump `version` in `package.json` and `pkgver` in the PKGBUILD together, merge, tag `vX.Y.Z` on `main` (SemVer), `makepkg -f` in `packaging/arch`, and `gh release create` with the `.pkg.tar.zst` attached. If the Electron major changes, update `depends` and the launcher.
+Two packaging paths:
+- **Arch**: `packaging/arch/PKGBUILD` builds from the checkout on top of the system `electron44` (launcher `packaging/tablelight.sh`, desktop entry, SVG icon). If the Electron major changes, update `depends` and the launcher.
+- **Everything else**: `electron-builder` (dev-only dependency; config in `package.json` → `build`) makes AppImage/deb/rpm, Windows NSIS + portable, and a universal macOS dmg/zip from `build/icon.png`. `npm run dist` builds for the current OS. No signing certificates: Windows is unsigned, macOS is ad-hoc signed (`mac.identity: "-"`).
+
+`electron/icon.png` (window icon) and `build/icon.png` are rendered from `packaging/tablelight.svg`. The app is GPL-3.0-or-later (`LICENSE`, `package.json`, PKGBUILD, README); no per-file license headers.
+
+To release: bump `version` in `package.json` and `pkgver` in the PKGBUILD together, merge, then push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` checks the versions match, builds on GitHub-hosted Linux/Windows/macOS runners plus an Arch container, and creates a **draft** release with every file; add notes and publish it with `gh release edit --draft=false`. Running the workflow by hand builds without releasing. Platform-specific code lives in `electron/main.js` (`setFull` uses simple fullscreen on macOS; `FOUNDRY_DIRS` covers Linux, Windows and macOS).
 
 ## Workflow
 

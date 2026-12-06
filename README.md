@@ -1,37 +1,58 @@
 # Tablelight
 
-A battle-map display for in-person D&D / Pathfinder games on Linux.
+A battle-map display for in-person D&D / Pathfinder games, for Linux, Windows and macOS.
 The GM runs the control view on their laptop; the players see a clean map on a
 second display: a TV on the wall, a monitor or TV laid flat on the table, or a projector.
 
 Built with plain HTML/Canvas/JS (no build step) inside a thin Electron shell.
 
-## Install (Arch Linux)
+## Install
 
-From a release: download `tablelight-<version>-any.pkg.tar.zst` from the GitHub release
-(`gh release download v1.0.0 --repo kithral/tablelight`), then `sudo pacman -U tablelight-*.pkg.tar.zst`.
+Download the file for your system from the [latest release](https://github.com/kithral/tablelight/releases/latest).
 
-From this checkout:
-```sh
-cd packaging/arch && makepkg -si
-```
+| System | File | How |
+|---|---|---|
+| **Windows** 10/11 | `Tablelight-<version>-windows-setup.exe` | Run the installer. Or use `…-windows-portable.exe`, which runs without installing. |
+| **macOS** (Intel and Apple Silicon) | `Tablelight-<version>-mac-universal.dmg` | Open it and drag Tablelight to Applications. |
+| **Debian, Ubuntu, Mint** | `Tablelight-<version>-linux-amd64.deb` | `sudo apt install ./Tablelight-*.deb` |
+| **Fedora, openSUSE** | `Tablelight-<version>-linux-x86_64.rpm` | `sudo dnf install ./Tablelight-*.rpm` |
+| **Arch Linux** | `tablelight-<version>-1-any.pkg.tar.zst` | `sudo pacman -U tablelight-*.pkg.tar.zst` (uses the system `electron44`; about 150 KB) |
+| **Any Linux** | `Tablelight-<version>-linux-x86_64.AppImage` | `chmod +x Tablelight-*.AppImage`, then run it. |
 
-Either way you get a **Tablelight** entry in the application menu and a `tablelight` command. It uses the
-system `electron44` package. It starts with XWayland so the player window can be placed on the second display
-automatically; `tablelight --ozone-platform=wayland` runs native Wayland. Scenes and the effects library live in
-`~/.config/Tablelight`, shared with `npm start`.
+**The Windows and macOS builds are not code-signed yet**, so the first launch shows a warning:
+- **Windows**: SmartScreen says “Windows protected your PC”. Click **More info → Run anyway**.
+- **macOS**: the app is blocked the first time. Open **System Settings → Privacy & Security**, scroll down and
+  click **Open Anyway** next to Tablelight (or right-click the app → **Open**). You only need to do this once.
+
+On Arch you can also build the package from a checkout: `cd packaging/arch && makepkg -si`.
+
+On Linux with Wayland, the installed app starts through XWayland so the player window can be placed on the second
+display automatically. `tablelight --ozone-platform=wayland` runs native Wayland (drag the player window to the
+TV yourself, then press **F**).
+
+Scenes, the effects library and settings are kept per user: `~/.config/Tablelight` on Linux,
+`%APPDATA%\Tablelight` on Windows and `~/Library/Application Support/Tablelight` on macOS.
 
 ## Run from source
 
 ```sh
-npm start            # uses XWayland so the player window can be placed on the 2nd display automatically
-npm run start:wayland  # native Wayland; drag the player window to the TV yourself, then press F
+npm install          # downloads Electron (on Arch the system `electron` package is enough; skip this)
+npm start            # Linux: uses XWayland so the player window can be placed on the 2nd display automatically
+npm run start:wayland  # Linux, native Wayland: drag the player window to the TV yourself, then press F
 ```
 
-On Arch the system `electron` package is enough. Otherwise run `npm install` first.
+On Windows and macOS `npm start` works the same; the Wayland options are simply ignored there.
 
 No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/Firefox.
-**Open player display** pops up a window: drag it to the TV and press **F** for fullscreen.
+**Open player display** pops up a window: drag it to the TV and press **F** for fullscreen. (Placing the window
+on the TV automatically, linked effect folders and reading the Foundry folder need the desktop app.)
+
+## Building packages
+
+`npm run dist` builds the packages for the system you're on into `dist/` (`electron-builder`; a
+development-only dependency, the app itself has none). Releases are built by GitHub Actions
+(`.github/workflows/release.yml`): pushing a tag `vX.Y.Z` that matches `package.json` and the PKGBUILD builds
+every package above on Linux, Windows and macOS runners and attaches them to a draft release.
 
 ## Maps you can load
 - **Images**: png / jpg / webp, and **animated maps** (.webm, .mp4, animated .gif).
@@ -40,7 +61,8 @@ No Electron? `npm run web`, then open http://localhost:8642/gm.html in Chromium/
 - **Foundry VTT scenes**: in Foundry, right-click a scene → *Export Data*, then use **Import Foundry scene…**.
   Brings in the walls (including windows, one-way walls and secret doors), doors, lights, tiles (overhead tiles become roofs), tokens, grid, darkness and token-vision setting.
   Untick **Import tokens from Foundry scenes** to bring in just the map and its walls, doors, lights and tiles.
-  Images are read from your Foundry `Data` folder (auto-detected, or set it via *Change…*). Otherwise select
+  Images are read from your Foundry `Data` folder (auto-detected in the usual places on Linux, Windows and macOS,
+  or set it via *Change…*). Otherwise select
   the .json together with its image files, or drop them on the window all at once.
 
 ## Using it
@@ -213,6 +235,9 @@ src/js/importers.js  Universal VTT + Foundry scene import (checked against Found
 src/js/cover.js      title cover and reveal animations
 src/js/storage.js    IndexedDB + import/export
 src/js/transport.js  Electron IPC or BroadcastChannel (browser)
+packaging/           Arch PKGBUILD, Linux launcher, desktop entry, SVG icon
+build/icon.png       icon for the Windows, macOS and Linux builds
+.github/workflows/   release builds
 ```
 
 ## License

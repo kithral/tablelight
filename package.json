@@ -8,9 +8,80 @@
   "scripts": {
     "start": "electron . --ozone-platform=x11",
     "start:wayland": "electron . --ozone-platform=wayland",
-    "web": "node tools/serve.js"
+    "web": "node tools/serve.js",
+    "dist": "electron-builder --publish never"
   },
   "devDependencies": {
-    "electron": "^44.0.0"
+    "electron": "^44.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "homepage": "https://github.com/kithral/tablelight",
+  "author": {
+    "name": "kithral",
+    "email": "1462254+kithral@users.noreply.github.com"
+  },
+  "build": {
+    "appId": "io.github.kithral.tablelight",
+    "productName": "Tablelight",
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**",
+      "src/**",
+      "package.json"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "category": "Game",
+      "executableName": "tablelight",
+      "icon": "build/icon.png",
+      "synopsis": "Battle map display for in-person tabletop RPGs",
+      "desktop": {
+        "entry": {
+          "StartupWMClass": "tablelight",
+          "Keywords": "tabletop;battlemap;vtt;dnd;pathfinder;foundry;"
+        }
+      }
+    },
+    "deb": {
+      "packageCategory": "games"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "${productName}-${version}-windows-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-windows-portable.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": "universal"
+        },
+        {
+          "target": "zip",
+          "arch": "universal"
+        }
+      ],
+      "category": "public.app-category.role-playing-games",
+      "icon": "build/icon.png",
+      "identity": "-"
+    }
   }
 }

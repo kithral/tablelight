@@ -1,0 +1,111 @@
+# Builds Tablelight for Linux (AppImage, deb, rpm, Arch), Windows (installer, portable) and macOS (universal dmg/zip).
+# Push a tag vX.Y.Z (matching package.json and the PKGBUILD) to build and create a draft release with every file.
+# Run it by hand (Actions → Release → Run workflow) to build without releasing; the files are kept as artifacts.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            args: --linux AppImage deb rpm
+          - name: Windows
+            os: windows-latest
+            args: --win nsis portable
+          - name: macOS
+            os: macos-latest
+            args: --mac
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          p="v$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)"
+          [ "$v" = "$GITHUB_REF_NAME" ] && [ "$p" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME, package.json $v, PKGBUILD $p"; exit 1; }
+
+      - name: Install rpm tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - run: npm ci
+
+      # No signing certificates yet: Windows builds are unsigned, macOS builds get an ad-hoc signature
+      # (identity "-" in package.json), which Apple Silicon needs to run at all.
+      - name: Build
+        run: npx electron-builder ${{ matrix.args }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tablelight-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.rpm
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+
+  arch:
+    name: Build (Arch)
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git
+
+      - uses: actions/checkout@v7
+
+      - name: makepkg
+        run: |
+          useradd -m builder
+          chown -R builder .
+          cd packaging/arch
+          sudo -u builder makepkg --nodeps --noconfirm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tablelight-Arch
+          if-no-files-found: error
+          path: packaging/arch/*.pkg.tar.zst
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Create a draft release with every file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Tablelight ${GITHUB_REF_NAME#v}" --notes "Release notes to follow."

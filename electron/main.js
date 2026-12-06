@@ -26,13 +26,19 @@ function preferredPlayerDisplay(displayId) {
   return displays.find((d) => d.id !== primary.id) || primary;
 }
 
+// macOS fullscreen moves a window into its own Space (so the player window would leave the GM's desktop);
+// "simple" fullscreen just covers the display it is on, like on Linux and Windows.
+const isMac = process.platform === 'darwin';
+const setFull = (win, on) => (isMac ? win.setSimpleFullScreen(on) : win.setFullScreen(on));
+const isFull = (win) => (isMac ? win.isSimpleFullScreen() : win.isFullScreen());
+
 function placeOnDisplay(win, display) {
   const isExternal = display.id !== screen.getPrimaryDisplay().id;
-  win.setFullScreen(false);
+  setFull(win, false);
   win.setBounds(display.bounds);
   // Only go fullscreen automatically on a second display; on a single
   // screen the GM still needs to reach their own window.
-  if (isExternal) setTimeout(() => win.setFullScreen(true), 150);
+  if (isExternal) setTimeout(() => setFull(win, true), 150);
 }
 
 function createGmWindow() {
@@ -92,7 +98,10 @@ const FOUNDRY_DIRS = [
   path.join(os.homedir(), 'foundrydata/Data'),
   path.join(os.homedir(), 'FoundryVTT/Data'),
   path.join(os.homedir(), '.var/app/net.foundryvtt.FoundryVTT/data/FoundryVTT/Data'),
-];
+  // Windows (%LOCALAPPDATA%) and macOS defaults
+  process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'FoundryVTT', 'Data'),
+  path.join(os.homedir(), 'Library', 'Application Support', 'FoundryVTT', 'Data'),
+].filter(Boolean);
 const MIME = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
   '.avif': 'image/avif', '.svg': 'image/svg+xml', '.webm': 'video/webm', '.mp4': 'video/mp4', '.m4v': 'video/mp4',
@@ -226,7 +235,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('toggle-fullscreen', (e) => {
     const win = BrowserWindow.fromWebContents(e.sender);
-    if (win) win.setFullScreen(!win.isFullScreen());
+    if (win) setFull(win, !isFull(win));
   });
 
   const notifyDisplays = () => gmWin?.webContents.send('displays-changed', listDisplays());
