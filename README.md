@@ -6,7 +6,22 @@ second display: a TV on the wall, a monitor or TV laid flat on the table, or a p
 
 Built with plain HTML/Canvas/JS (no build step) inside a thin Electron shell.
 
-## Run
+## Install (Arch Linux)
+
+From a release: download `tablelight-<version>-any.pkg.tar.zst` from the GitHub release
+(`gh release download v1.0.0 --repo kithral/tablelight`), then `sudo pacman -U tablelight-*.pkg.tar.zst`.
+
+From this checkout:
+```sh
+cd packaging/arch && makepkg -si
+```
+
+Either way you get a **Tablelight** entry in the application menu and a `tablelight` command. It uses the
+system `electron44` package. It starts with XWayland so the player window can be placed on the second display
+automatically; `tablelight --ozone-platform=wayland` runs native Wayland. Scenes and the effects library live in
+`~/.config/Tablelight`, shared with `npm start`.
+
+## Run from source
 
 ```sh
 npm start            # uses XWayland so the player window can be placed on the 2nd display automatically

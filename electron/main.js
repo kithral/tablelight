@@ -6,6 +6,7 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 
 const SRC = path.join(__dirname, '..', 'src');
+const ICON = path.join(__dirname, 'icon.png');
 
 // Serve src/ over app:// so ES modules, fetch and IndexedDB behave like a normal web origin.
 protocol.registerSchemesAsPrivileged([
@@ -39,6 +40,7 @@ function createGmWindow() {
     width: 1400,
     height: 900,
     title: 'Tablelight — GM',
+    icon: ICON,
     backgroundColor: '#15171c',
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
@@ -60,6 +62,7 @@ function openPlayerWindow(displayId) {
   playerWin = new BrowserWindow({
     ...display.bounds,
     title: 'Tablelight — Players',
+    icon: ICON,
     backgroundColor: '#000000',
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js') },

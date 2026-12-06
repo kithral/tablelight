@@ -16,6 +16,10 @@ npm run web            # no Electron: static server on http://localhost:8642/gm.
 
 On Arch the system `electron` package suffices; otherwise `npm install` first. There are no tests, linter or build configured. Verify changes by running the app (the `web` mode is quickest; the player window opens from the GM UI).
 
+## Packaging and releases
+
+`packaging/arch/PKGBUILD` builds an Arch package from the checkout (no download; the repo is private) on top of the system `electron44`: app files in `/usr/lib/tablelight`, launcher `packaging/tablelight.sh`, desktop entry and SVG icon (`electron/icon.png` is the window icon, rendered from `packaging/tablelight.svg`). No `license` field anywhere (owner's rule). To release: bump `version` in `package.json` and `pkgver` in the PKGBUILD together, merge, tag `vX.Y.Z` on `main` (SemVer), `makepkg -f` in `packaging/arch`, and `gh release create` with the `.pkg.tar.zst` attached. If the Electron major changes, update `depends` and the launcher.
+
 ## Workflow
 
 Trunk-based: no `develop` branch. Each change goes on a short-lived branch off `main` (e.g. `feat/wall-editing`), into a PR, and is rebase-merged to `main` so the conventional commit messages land as-is. Commits reference a GitHub issue (`gh issue create` one if none exists).

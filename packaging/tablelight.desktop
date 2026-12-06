@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tablelight
+GenericName=Battle Map Display
+Comment=Battle maps for in-person tabletop games: GM screen and player screen
+Exec=tablelight %U
+Icon=tablelight
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=tabletop;battlemap;vtt;dnd;pathfinder;foundry;
+StartupWMClass=tablelight
