@@ -25,7 +25,7 @@ Two packaging paths:
 
 `electron/icon.png` (window icon) and `build/icon.png` are rendered from `packaging/tablelight.svg`. The app is GPL-3.0-or-later (`LICENSE`, `package.json`, PKGBUILD, README); no per-file license headers.
 
-To release: bump `version` in `package.json` and `pkgver` in the PKGBUILD together, merge, then push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` checks the versions match, builds on GitHub-hosted Linux/Windows/macOS runners plus an Arch container, and creates a **draft** release with every file; add notes and publish it with `gh release edit --draft=false`. Running the workflow by hand builds without releasing. Platform-specific code lives in `electron/main.js` (`setFull` uses simple fullscreen on macOS; `FOUNDRY_DIRS` covers Linux, Windows and macOS).
+To release: bump `version` in `package.json` and `pkgver` in the PKGBUILD together, merge, then push a tag `vX.Y.Z` on `main`. `.github/workflows/release.yml` checks the versions match, builds on GitHub-hosted Linux/Windows/macOS runners plus an Arch container, and creates a **draft** release with every file; add notes and publish it with `gh release edit --draft=false`. Running the workflow by hand builds without releasing. The website is `docs/index.html` (GitHub Pages from `main` `/docs`, no build); its download links come from the GitHub releases API by file-name suffix, so keep `artifactName` patterns in step with it. Platform-specific code lives in `electron/main.js` (`setFull` uses simple fullscreen on macOS; `FOUNDRY_DIRS` covers Linux, Windows and macOS).
 
 ## Workflow
 

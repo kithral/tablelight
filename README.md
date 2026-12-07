@@ -6,6 +6,8 @@ second display: a TV on the wall, a monitor or TV laid flat on the table, or a p
 
 Built with plain HTML/Canvas/JS (no build step) inside a thin Electron shell.
 
+Website and downloads: **https://kithral.github.io/tablelight/**
+
 ## Install
 
 Download the file for your system from the [latest release](https://github.com/kithral/tablelight/releases/latest).
@@ -238,6 +240,7 @@ src/js/transport.js  Electron IPC or BroadcastChannel (browser)
 packaging/           Arch PKGBUILD, Linux launcher, desktop entry, SVG icon
 build/icon.png       icon for the Windows, macOS and Linux builds
 .github/workflows/   release builds
+docs/                the website (GitHub Pages, served from main /docs)
 ```
 
 ## License

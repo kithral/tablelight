@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tablelight — battle maps for the table</title>
+<meta name="description" content="Free battle-map display for in-person tabletop RPGs. Run the map from your laptop; the players see it on a TV, a screen on the table or a projector. Linux, Windows and macOS.">
+<meta property="og:title" content="Tablelight — battle maps for the table">
+<meta property="og:description" content="Free battle-map display for in-person tabletop RPGs: fog of war, walls and line of sight, lights and effects, Foundry and Universal VTT import.">
+<meta property="og:type" content="website">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  :root {
+    --bg: #0f1218; --panel: #161b25; --line: #262e3d; --text: #e6e9ef; --muted: #9aa3b5;
+    --warm: #ffb85c; --warm-2: #ff9b3d; --link: #8cc4ff;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  a { color: var(--link); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  header.hero {
+    position: relative; overflow: hidden; padding: 72px 0 64px; border-bottom: 1px solid var(--line);
+    background:
+      radial-gradient(ellipse 60% 70% at 72% 40%, rgba(255, 170, 80, .18), transparent 70%),
+      linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px) 0 0 / 40px 40px,
+      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px) 0 0 / 40px 40px,
+      var(--bg);
+  }
+  .hero .wrap { display: grid; grid-template-columns: 1fr auto; gap: 40px; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+  .brand img { width: 52px; height: 52px; }
+  .brand span { font-size: 22px; font-weight: 650; letter-spacing: .2px; }
+  h1 { font-size: clamp(32px, 5vw, 50px); line-height: 1.1; margin: 0 0 18px; letter-spacing: -.5px; }
+  h1 em { font-style: normal; color: var(--warm); }
+  .lede { font-size: 19px; color: var(--muted); max-width: 36em; margin: 0 0 28px; }
+  .big-icon { width: 240px; height: 240px; filter: drop-shadow(0 18px 50px rgba(255, 155, 61, .25)); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn {
+    display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none;
+    border: 1px solid var(--line); color: var(--text); background: var(--panel);
+  }
+  .btn.primary { background: linear-gradient(var(--warm), var(--warm-2)); color: #1d1206; border: 0; }
+  .btn:hover { filter: brightness(1.08); }
+  .small { font-size: 14px; color: var(--muted); }
+  #dl-note { margin-top: 12px; }
+
+  section { padding: 56px 0; border-bottom: 1px solid var(--line); }
+  h2 { font-size: 28px; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+
+  .how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: step; }
+  .how > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .how > div::before {
+    counter-increment: step; content: counter(step); display: inline-grid; place-items: center;
+    width: 30px; height: 30px; border-radius: 50%; background: var(--warm); color: #1d1206; font-weight: 700;
+    margin-bottom: 10px;
+  }
+  .how h3, .features h3 { margin: 0 0 6px; font-size: 18px; }
+  .how p, .features p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+  .features { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 18px; }
+  .features > div { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .features .ic { font-size: 24px; margin-bottom: 6px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+  th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td a { white-space: nowrap; }
+  code { background: #1e2533; padding: 2px 6px; border-radius: 5px; font-size: .9em; }
+  .warn { background: var(--panel); border-left: 3px solid var(--warm); border-radius: 0 10px 10px 0; padding: 14px 18px; margin-top: 24px; }
+  .warn p { margin: 4px 0; }
+
+  footer { padding: 32px 0 48px; color: var(--muted); font-size: 14.5px; }
+  footer p { margin: 6px 0; }
+
+  @media (max-width: 760px) {
+    .hero .wrap { grid-template-columns: 1fr; }
+    .big-icon { display: none; }
+    .how { grid-template-columns: 1fr; }
+    th:nth-child(3), td:nth-child(3) { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <div class="brand"><img src="icon.svg" alt=""><span>Tablelight</span></div>
+      <h1>The battle map, <em>on the table</em>.</h1>
+      <p class="lede">
+        A free battle-map display for in-person D&amp;D and Pathfinder games. You run the scene from your laptop;
+        the players see a clean map on a TV, a screen laid flat on the table, or a projector, with only what you
+        choose to show them.
+      </p>
+      <div class="actions">
+        <a class="btn primary" id="dl" href="https://github.com/kithral/tablelight/releases/latest">Download</a>
+        <a class="btn" href="https://github.com/kithral/tablelight">Source on GitHub</a>
+      </div>
+      <p class="small" id="dl-note">Linux, Windows and macOS. Free and open source (GPL-3.0).</p>
+    </div>
+    <img class="big-icon" src="icon.svg" alt="Tablelight icon: a light on a grid, with a wall casting a shadow">
+  </div>
+</header>
+
+<main>
+  <section>
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="sub">Two windows: yours, and the players’. Nothing secret ever reaches the players’ screen.</p>
+      <div class="how">
+        <div><h3>Load a map</h3><p>Drop in an image or animated map, or import a Dungeondraft or Foundry VTT scene with its walls, doors and lights.</p></div>
+        <div><h3>Open the player display</h3><p>Pick the TV and Tablelight places the player window there, fullscreen. Squares can be locked to 1 inch for miniatures.</p></div>
+        <div><h3>Run the game</h3><p>Reveal the map as the party explores, place tokens and effects, open doors, turn down the lights. The players see it happen.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Features</h2>
+      <p class="sub">Made for a real table, with real minis.</p>
+      <div class="features">
+        <div><div class="ic">🌫️</div><h3>Fog of war</h3><p>Reveal areas by hand with brushes and boxes, or set fog to Auto and let the party’s line of sight reveal the map, with explored areas remembered.</p></div>
+        <div><div class="ic">🧱</div><h3>Walls, doors &amp; vision</h3><p>Walls, windows, one-way walls, doors and secret doors. Columns, blocks and curved walls in one drag. Vision and light stop where they should.</p></div>
+        <div><div class="ic">🕯️</div><h3>Lights &amp; darkness</h3><p>A darkness slider, placed lights and torches carried by tokens. In the dark, each character sees only as far as their darkvision, plus whatever is lit.</p></div>
+        <div><div class="ic">♟️</div><h3>Built for miniatures</h3><p>Lock squares to 1 inch on the screen, turn tokens off for the players, and move one hidden token with the party so the map reveals around their minis.</p></div>
+        <div><div class="ic">✨</div><h3>Effects library</h3><p>Spell templates, animated effects and weather. Link a folder such as JB2A and its colour variants become one tile; effects snap to the grid and outline the squares they cover.</p></div>
+        <div><div class="ic">📥</div><h3>Foundry &amp; Universal VTT import</h3><p>Bring in Foundry VTT scenes (walls, doors, lights, roofs, tiles, tokens) and Dungeondraft or DungeonFog maps, with the grid aligned for you.</p></div>
+        <div><div class="ic">🎬</div><h3>Dramatic reveals</h3><p>Cover the screen with a title card while you set up, then reveal the map with burning flames, opening doors, an iris or a curtain.</p></div>
+        <div><div class="ic">📐</div><h3>Square and hex grids</h3><p>Square grids and both kinds of hex grid, with a ruler and pings the players can see. Rotate the view for a screen lying flat on the table.</p></div>
+        <div><div class="ic">💾</div><h3>Yours, offline</h3><p>No account, no server, no subscription. Scenes save automatically on your computer and export to a single file.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap">
+      <h2>Download</h2>
+      <p class="sub">Get the file for your system from the <a href="https://github.com/kithral/tablelight/releases/latest">latest release</a>.</p>
+      <table>
+        <thead><tr><th>System</th><th>File</th><th>How to install</th></tr></thead>
+        <tbody id="dl-table">
+          <tr><td>Windows 10/11</td><td><a data-file="windows-setup.exe">Installer</a> · <a data-file="windows-portable.exe">Portable</a></td><td>Run the installer, or run the portable app without installing.</td></tr>
+          <tr><td>macOS (Intel &amp; Apple Silicon)</td><td><a data-file="mac-universal.dmg">.dmg</a></td><td>Open it and drag Tablelight to Applications.</td></tr>
+          <tr><td>Debian, Ubuntu, Mint</td><td><a data-file="linux-amd64.deb">.deb</a></td><td><code>sudo apt install ./Tablelight-*.deb</code></td></tr>
+          <tr><td>Fedora, openSUSE</td><td><a data-file="linux-x86_64.rpm">.rpm</a></td><td><code>sudo dnf install ./Tablelight-*.rpm</code></td></tr>
+          <tr><td>Arch Linux</td><td><a data-file="any.pkg.tar.zst">.pkg.tar.zst</a></td><td><code>sudo pacman -U tablelight-*.pkg.tar.zst</code></td></tr>
+          <tr><td>Any Linux</td><td><a data-file="linux-x86_64.AppImage">AppImage</a></td><td>Make it executable, then run it.</td></tr>
+        </tbody>
+      </table>
+      <div class="warn">
+        <p><strong>First launch on Windows and macOS:</strong> the app isn’t code-signed yet, so you’ll see a warning once.</p>
+        <p><strong>Windows:</strong> on “Windows protected your PC”, click <em>More info → Run anyway</em>.</p>
+        <p><strong>macOS:</strong> open <em>System Settings → Privacy &amp; Security</em> and click <em>Open Anyway</em> next to Tablelight.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Tablelight is free software under the <a href="https://github.com/kithral/tablelight/blob/main/LICENSE">GNU GPL v3 or later</a>.
+      <a href="https://github.com/kithral/tablelight#readme">Full guide</a> ·
+      <a href="https://github.com/kithral/tablelight/issues">Report a problem</a></p>
+    <p>Tablelight ships no third-party art. D&amp;D, Pathfinder, Foundry VTT, Dungeondraft and JB2A belong to their owners;
+      Tablelight isn’t affiliated with or endorsed by any of them.</p>
+  </div>
+</footer>
+
+<script>
+// Fill in direct download links from the latest release. Without them (offline, rate-limited, no release yet)
+// every link still goes to the releases page.
+(async () => {
+  const page = 'https://github.com/kithral/tablelight/releases/latest';
+  const links = document.querySelectorAll('[data-file]');
+  links.forEach((a) => (a.href = page));
+  let rel;
+  try {
+    const r = await fetch('https://api.github.com/repos/kithral/tablelight/releases/latest');
+    if (!r.ok) return;
+    rel = await r.json();
+  } catch { return; }
+  const find = (end) => rel.assets.find((x) => x.name.endsWith(end));
+  links.forEach((a) => { const f = find(a.dataset.file); if (f) a.href = f.browser_download_url; });
+
+  const ua = navigator.userAgent;
+  const pick = /Windows/.test(ua) ? ['windows-setup.exe', 'Windows']
+    : /Mac OS X|Macintosh/.test(ua) ? ['mac-universal.dmg', 'macOS']
+    : /Linux|X11/.test(ua) && !/Android/.test(ua) ? ['linux-x86_64.AppImage', 'Linux (AppImage)']
+    : null;
+  const v = rel.tag_name.replace(/^v/, '');
+  const btn = document.getElementById('dl');
+  const f = pick && find(pick[0]);
+  if (f) {
+    btn.href = f.browser_download_url;
+    btn.textContent = `Download for ${pick[1]}`;
+    document.getElementById('dl-note').innerHTML =
+      `Version ${v}. <a href="#download">Other systems and packages</a> · Free and open source (GPL-3.0).`;
+  } else {
+    btn.href = '#download';
+    btn.textContent = `Download ${v}`;
+  }
+})();
+</script>
+</body>
+</html>

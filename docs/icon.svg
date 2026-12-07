@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="54%" r="50%">
+      <stop offset="0" stop-color="#ffd27a" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#ff9b3d" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#ff9b3d" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="r"><rect x="8" y="8" width="240" height="240" rx="44"/></clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="#141a26"/>
+  <g clip-path="url(#r)">
+    <rect x="8" y="8" width="240" height="240" fill="url(#glow)"/>
+    <g stroke="#e8edf7" stroke-opacity="0.28" stroke-width="3">
+      <path d="M56 8v240M104 8v240M152 8v240M200 8v240M8 56h240M8 104h240M8 152h240M8 200h240"/>
+    </g>
+    <path d="M152 104h48v96h-96v-48h48z" fill="#0b0e15" fill-opacity="0.55"/>
+    <circle cx="128" cy="128" r="17" fill="#fff4d6"/>
+    <circle cx="128" cy="128" r="17" fill="none" stroke="#ffb347" stroke-width="5"/>
+  </g>
+  <rect x="8" y="8" width="240" height="240" rx="44" fill="none" stroke="#4da3ff" stroke-opacity="0.55" stroke-width="6"/>
+</svg>
